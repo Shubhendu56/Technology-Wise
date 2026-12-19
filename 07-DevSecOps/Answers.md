@@ -185,4 +185,96 @@ PR analysis provides early feedback and focuses on proposed changes, reducing wa
 
 Measure the gate's duration and identify whether scanner execution, queueing, test generation or webhook waiting is responsible. Optimize caching, parallelize independent checks and cancel superseded builds. Preserve mandatory security and compliance gates; move only non-blocking checks off the critical path with policy approval. If a temporary exception is necessary, document risk, scope, compensating controls, approver and expiry. Compare before/after pipeline latency and defect escape rates rather than removing the gate solely for speed.
 
-> Coverage: 45 of 106 question groups. Remaining questions are pending.
+**42. How do you enforce least privilege for CloudFormation and Terraform execution identities?**
+
+Use separate deployment roles per environment and stack, with narrowly scoped resource ARNs, actions and conditions. CloudFormation can assume a service role; restrict who can pass that role using iam:PassRole and restrict stack operations because subsequent stack operators can indirectly use its permissions. Terraform uses provider credentials, preferably short-lived federation, with separate state-backend permissions. Review plans/change sets, use permissions boundaries and SCPs as guardrails, and use CloudTrail and IAM Access Analyzer to refine permissions. Avoid granting broad IAM creation privileges without boundaries.
+
+**43. Which code validations should run before a commit and which should run in CI after a commit?**
+
+Before commit, run fast formatting, linting, secret detection and focused unit tests using pre-commit hooks. After commit, enforce authoritative checks in CI: full tests, SAST, dependency and license scanning, IaC policy, container scanning and artifact signing. Example: pre-commit run --all-files and terraform fmt -check -recursive locally; CI runs terraform validate and policy checks against a saved plan. Local hooks can be bypassed, so protected branches must require CI checks. Run periodic rescans for newly disclosed vulnerabilities.
+
+**44. How do you maintain patched and vulnerability-scanned base images?**
+
+Maintain approved base images in a controlled registry, pin versions or digests, and rebuild regularly from patched upstream releases. Scan with Trivy or registry scanning, generate SBOMs and sign approved digests. Use automated dependency-update PRs and test application compatibility before promotion. Rebuild downstream applications when base images change; patching a registry tag does not patch running containers. Track deployed digests, vulnerability exceptions and end-of-life distributions. Remove old images only after checking rollback retention.
+
+**45. How do you enforce admission policies allowing only authorized container images?**
+
+Use admission control such as Kyverno, Gatekeeper or a validating admission policy to restrict registries and require digest-pinned images; use a signature-verification controller to verify trusted signing identities and attestations. Apply checks to Pods, including init and ephemeral containers, and test controller-generated workloads. Start in audit mode, then enforce after remediation. Protect policy administration and define tightly scoped exceptions. Registry allowlists alone do not prove image integrity; verify signatures and provenance as well.
+
+**46. What is JFrog Xray and how does it scan artifacts for vulnerabilities?**
+
+JFrog Xray analyzes artifacts and their dependency graphs in the JFrog platform, identifying known vulnerabilities and license-policy violations. Configure watches and policies for repositories, builds or release bundles, and integrate scanning with CI to block disallowed artifacts. Investigate affected components, dependency paths and available fixes, then rebuild and promote a corrected artifact. Rescan existing artifacts as vulnerability intelligence changes. Xray findings are risk inputs, not proof that an application is exploitable or secure.
+
+**47. How do you identify, remediate and patch vulnerabilities on EC2 instances?**
+
+Inventory EC2 instances using Systems Manager and assess vulnerabilities with Amazon Inspector or an approved scanner. Prioritize internet-facing and exploitable findings, verify package versions and vendor advisories, and test patches in staging. Use Systems Manager Patch Manager maintenance windows or replace instances with patched immutable AMIs. Drain traffic and preserve rollback capability before disruptive updates. Verify patch compliance, rescan and check application health. Record exceptions with owners and expiry; do not rely on security groups as a substitute for patching.
+
+**48. What are CVEs, and which tools identify and remediate them? Describe production CVEs you remediated and name five tools.**
+
+A CVE is a public identifier for a disclosed vulnerability, not a severity score. Five useful tools are Amazon Inspector, Trivy, Grype, Snyk and Nessus; their coverage differs. Prioritize by exploitability, exposure, asset criticality and available fixes, not CVSS alone. Example interview scenario: a scanner identifies a vulnerable library in a Java image; update the dependency, rebuild, test, rescan and deploy the corrected digest. Confirm the vulnerable version is absent from running workloads. Describe this as a hypothetical or lab unless you actually remediated it in production.
+
+**49. What is a web application firewall and how does it protect applications? Source also mentions AAF (Application Access Firewall); terminology unclear.**
+
+A WAF inspects HTTP(S) requests at the application layer and applies rules for patterns such as SQL injection, cross-site scripting, malicious bots and excessive request rates. AWS WAF can protect supported resources such as ALB, CloudFront and API Gateway. Start managed rules in count mode, examine sampled requests and logs, tune false positives and then enforce. WAF complements secure application code, authentication and network controls. AAF is not a universally standardized firewall term; clarify the product or meaning with the interviewer.
+
+**50. How do you harden an AWS load balancer and customize WAF rules?**
+
+Use an HTTPS listener with ACM certificates and an approved TLS security policy, redirect HTTP where appropriate, and restrict target security groups to traffic from the ALB security group. Attach AWS WAF with managed rules, scoped custom rules and rate-based controls. Test custom rules in Count mode and review WAF logs before blocking. Enable ALB access logs, monitoring and appropriate deletion protection. For internal services use an internal load balancer. AWS WAF integrates with ALB, not directly with NLB; select controls appropriate to the load balancer type.
+
+**51. How do you disable direct SSH root login securely? Specify the SSH configuration file and path.**
+
+Edit /etc/ssh/sshd_config or an applicable file under /etc/ssh/sshd_config.d/ and set PermitRootLogin no. Ensure a separate authorized administrator account with working SSH keys and sudo exists first. Run sudo sshd -t to validate syntax and sudo sshd -T to inspect effective settings; reload the appropriate ssh or sshd service. Keep the existing session open and test a new login before disconnecting. Consider disabling password authentication after confirming key access, and prefer Systems Manager Session Manager where feasible.
+
+**52. How do you protect sensitive information stored in S3?**
+
+Enable S3 Block Public Access, bucket-owner-enforced Object Ownership, least-privilege IAM and bucket policies, and encryption at rest with SSE-KMS where key control is required. Deny insecure transport using aws:SecureTransport and scope KMS permissions separately. Use VPC endpoints and endpoint policies where appropriate, versioning and Object Lock for retention requirements. Enable CloudTrail data events selectively for sensitive buckets, monitor access and use Macie to discover sensitive data. Test authorized and unauthorized access; encryption alone does not prevent authorized data exfiltration.
+
+**53. How do you secure Spring Boot Actuator endpoints?**
+
+Expose only necessary Actuator endpoints, typically health and info, and avoid publicly exposing env, heapdump, configprops or shutdown. Configure management.endpoints.web.exposure.include=health,info and restrict health details. Use Spring Security authorization for management endpoints and a private management listener or network boundary where appropriate. Verify both application and management security filter chains; a separate port is not authentication. Monitor access and ensure secrets are not returned by custom endpoints.
+
+**54. How do you secure AWS Lambda functions?**
+
+Use a least-privilege execution role, separate invocation permissions, encrypted environment variables and Secrets Manager for sensitive values. Validate inputs and authorize callers, pin dependencies, scan deployment packages and use code signing where supported. Configure VPC access only when needed for private dependencies, restrict egress and use private endpoints where practical. Set timeouts, concurrency limits and CloudWatch alarms. Review resource policies for unintended public invocation and use versions/aliases for controlled deployment and rollback.
+
+**55. Compare an Azure firewall and a network security group.**
+
+Azure Firewall is a managed centralized stateful network security service supporting network and application rules, NAT and additional features depending on tier. An NSG filters inbound and outbound traffic at subnet or NIC scope using stateful layer 3/4 rules. Use NSGs for workload segmentation and Azure Firewall for centralized transit and egress inspection. Route traffic through the firewall with appropriate user-defined routes and avoid asymmetric routing. Review effective security rules and flow logs when troubleshooting.
+
+**56. What is CORS and how do you securely enable cross-origin application requests?**
+
+CORS is a browser mechanism governing whether scripts from one origin may read responses from another origin. Configure explicit allowed origins, methods and headers; handle OPTIONS preflight requests and use Vary: Origin for dynamic origin responses. Do not combine wildcard origins with credentialed requests. Validate origins against an exact allowlist, not substring matching. CORS is not authentication or CSRF protection; enforce authorization server-side and use appropriate cookie and CSRF controls. Test allowed and disallowed origins with browser developer tools.
+
+**57. Compare Azure managed identities and service principals.**
+
+A service principal is an application identity in Microsoft Entra ID that can authenticate using certificates, secrets or federation. A managed identity is a special service principal whose credential lifecycle Azure manages. System-assigned identities follow a resource lifecycle; user-assigned identities can be reused across resources. Prefer managed identity for supported Azure workloads and workload federation for external CI. Assign narrowly scoped Azure RBAC roles and distinguish management-plane permissions from data-plane permissions. Avoid long-lived client secrets where possible.
+
+**58. How do you grant only one AKS workload access to an Azure storage account?**
+
+Enable AKS OIDC issuer and workload identity. Create a dedicated user-assigned managed identity, federate it to the exact Kubernetes service account subject system:serviceaccount:NAMESPACE:NAME and grant Storage Blob Data Reader or Contributor at the required container scope. Annotate the service account with azure.workload.identity/client-id and label the pod azure.workload.identity/use: 'true'. Use Azure Identity SDK DefaultAzureCredential. Restrict who can create pods using that service account and configure storage private endpoints/firewall if needed. Verify access from the intended pod and denial from another identity.
+
+**59. How do you contain and investigate a compromised EC2 instance?**
+
+Declare an incident and isolate the instance using a quarantine security group or other approved containment controls while preserving forensic access. Existing tracked connections may persist, so validate containment. Preserve EBS snapshots, relevant logs and volatile evidence using authorized forensic procedures; avoid rebooting or terminating before evidence collection unless necessary to stop harm. Revoke or constrain compromised credentials, investigate CloudTrail, GuardDuty and network logs, and identify lateral movement. Rebuild from a trusted patched AMI, rotate secrets and validate recovery before restoring traffic.
+
+**60. How do you protect data on production EC2 instances?**
+
+Encrypt EBS volumes and snapshots with controlled KMS keys, enforce IMDSv2, use least-privilege instance roles and restrict administrative access through SSM or approved bastions. Patch operating systems, harden services and enable endpoint monitoring. Store application secrets in a managed secret store rather than user data or local plaintext. Use encrypted backups, test restores and restrict snapshot sharing. Protect data in transit with TLS and monitor access and configuration changes. Disk encryption does not protect data from a compromised running process.
+
+**61. Compare S3 bucket policies and access control lists.**
+
+Bucket policies are resource-based JSON IAM policies supporting principals, actions, resources and conditions. ACLs are older grants with limited permission types and less expressive controls. Prefer bucket-owner-enforced Object Ownership, which disables ACLs, and manage access using IAM and bucket policies. Review explicit denies, SCPs, Block Public Access and KMS policies when troubleshooting. Cross-account access generally requires appropriate authorization on both sides; do not enable public ACLs as a workaround.
+
+**62. How do you authenticate Jenkins securely to a container registry?**
+
+Use a dedicated short-lived identity for registry authentication. For ECR, run aws ecr get-login-password --region REGION | docker login --username AWS --password-stdin ACCOUNT.dkr.ecr.REGION.amazonaws.com using an agent IAM role. For other registries use scoped tokens from Jenkins Credentials or federation. Avoid Groovy interpolation, command tracing and plaintext passwords in arguments. Use isolated agents and a temporary DOCKER_CONFIG, clean up after the build and grant push access only to intended repositories. Verify registry hostname and token scope if authentication fails.
+
+**63. How do you provide an external vendor access to an AWS-hosted dashboard without requiring their own AWS account?**
+
+Provide application-level authentication using an identity provider such as Cognito or an ALB OIDC integration, with vendor users federated from their organization or invited into a controlled directory. Enforce MFA, dashboard-specific authorization, tenant isolation and expiry of access. For private dashboards consider a supported identity-aware access solution or VPN with scoped access. Do not create shared IAM users or expose an unauthenticated dashboard. If the dashboard is a specific AWS service, use its supported external-sharing mechanism and audit access.
+
+**64. How do you restrict public access to standalone or GKE load balancers?**
+
+For GKE use an internal load balancer or internal Gateway/Ingress when public access is unnecessary; configure private networking and appropriate firewall rules. For a public load balancer restrict permitted clients using supported source ranges, firewall policies or Cloud Armor depending on load balancer type. Require authentication and TLS; source IP filtering alone is insufficient. For standalone deployments bind private interfaces and restrict upstream firewalls. Verify actual frontend IP, backend exposure and health-check allowances, then test access from allowed and denied networks.
+
+> Coverage: 68 of 106 question groups. Remaining questions are pending.
