@@ -93,4 +93,73 @@ This assumes a default VPC/subnet; production should specify subnet and security
 
 Terraform provisions infrastructure from declarative configuration using provider APIs, a dependency graph and state. A representative AWS project provisions VPC, public/private subnets, route tables, NAT, security groups, IAM roles, EKS, ECR and S3 using reusable modules. Outputs connect components, e.g. subnet IDs passed to EKS. CI validates and reviews a saved plan before applying. In an interview distinguish resources you personally provisioned from lab exercises; do not claim production experience you do not have.
 
-> Coverage: 15 of 108 question groups. Remaining questions are pending.
+
+### Intermediate
+
+**1. How do you detect Terraform drift? Explain automated drift checks and preventive controls against console changes. Explain the plan output after a colleague changes an instance in the console.**
+
+Drift is a difference between actual infrastructure and the last recorded state or intended configuration. Run `terraform plan -detailed-exitcode` on a schedule: 0 means no changes, 2 means changes, 1 means error. Normal planning refreshes managed objects and proposes reconciliation with HCL. `terraform plan -refresh-only` isolates changes to recorded state; applying that plan accepts observed attributes into state, not configuration. If a colleague resizes an instance, a normal plan may propose restoring the configured type (possibly stopping the instance); inspect the exact provider plan. If the change is approved, update HCL and review again. Use read-only drift detection credentials where feasible, alert on exit 2, audit CloudTrail, restrict console writes with IAM/SCPs and retain a controlled break-glass process. Never automatically apply an unreviewed drift plan.
+
+**2. How do you configure a remote backend?**
+
+Create the backend infrastructure separately before initializing the workload. For S3, use a dedicated versioned encrypted bucket and a unique key per environment. Example (Terraform 1.10+):
+
+```hcl
+terraform {
+  backend "s3" {
+    bucket       = "example-tf-state-unique"
+    key          = "prod/network.tfstate"
+    region       = "ap-south-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}
+```
+
+Run `terraform init` for a new configuration or `terraform init -migrate-state` for existing state. Backend blocks cannot reference ordinary input variables; use partial backend configuration with `-backend-config` for nonsecret settings. Authenticate through short-lived AWS credentials, not hardcoded keys. Verify `terraform state list`, the remote object and access controls before applying.
+
+**3. How does Terraform state locking work? Discuss concurrent engineers and drift prevention.**
+
+Locking serializes state-writing operations for a particular state, preventing two applies from overwriting each other's changes. S3 native locking uses a conditional lock object at the state key plus `.tflock`; Azure Blob uses leases. A competing engineer can use `terraform plan -lock-timeout=5m` to wait. Use CI concurrency groups keyed by backend and environment, and review a fresh plan after another apply. Locking does not prevent console/API changes or coordinate separate state files managing the same object. Avoid `-lock=false`; assign each resource exactly one state owner.
+
+**4. How do you import manually created EC2 instances? Include manually created AWS or GCP resources and the import command.**
+
+First identify the real resource ID, account/project, region and correct provider alias. Write matching resource configuration, then import into its intended address:
+
+```sh
+terraform import aws_instance.app i-0123456789abcdef0
+terraform state show aws_instance.app
+terraform plan
+```
+
+Alternatively use an `import` block with `to = aws_instance.app` and `id = "i-0123456789abcdef0"`, then review and apply. For GCP a compute instance ID can be `projects/my-project/zones/us-central1-a/instances/app` with address `google_compute_instance.app`. Import does not automatically import related resources such as security groups or disks. Match existing settings and resolve replacement proposals before applying; never bind the same object to two addresses.
+
+**5. How do you safely force-unlock a stale Terraform state lock?**
+
+Inspect the lock error for lock ID, operation, owner and timestamp. Check CI jobs and contact the owner to ensure no active operation exists. Once confirmed stale, initialize the correct backend/workspace and run `terraform force-unlock LOCK_ID`; use the interactive confirmation. Then run a fresh plan and check state consistency. Do not delete the S3 lock object manually or force-unlock a running apply: concurrent writes can corrupt state or lose resource mappings. Investigate why the process died and fix CI cancellation handling.
+
+**6. Compare Terraform import and data sources.**
+
+Import binds an existing object to a managed resource address, so subsequent plans may modify or destroy it. A data source reads an existing object without taking ownership of its lifecycle. For example `terraform import aws_vpc.main vpc-123` adopts a VPC defined in HCL, whereas `data "aws_vpc" "shared" { id = var.vpc_id }` looks up a VPC managed by another team. Use data sources for shared dependencies and import only when your state should own the object. Review the first post-import plan for unexpected changes.
+
+**7. How do you migrate local Terraform state to an S3 backend, including locking? Include recovery if the migrated state is lost.**
+
+Freeze writes, back up local state securely (`terraform state pull > backup.tfstate`), create the versioned encrypted S3 bucket and configure the backend with `use_lockfile = true`. Run `terraform init -migrate-state`, confirm the copy, then compare `terraform state list` and state lineage/serial with the backup and run a plan. Do not commit backups; they contain secrets. If state is lost, freeze CI, check bucket/key/workspace and S3 object versions, recover the latest valid version under controlled access, and review a refresh-only and normal plan. If no valid backup exists, reconstruct via imports. Do not blindly apply an empty state or force-push an older snapshot.
+
+**8. How do you reconcile existing Azure resources with Terraform using state removal, import and plan?**
+
+Inventory Azure resources and their full ARM IDs using `az resource show --ids "$ID"`. Configure the correct subscription, provider and resource blocks. Back up state and stop concurrent runs. If a wrong address is bound, prefer `terraform state mv` for the same object; if ownership must be removed, use `terraform state rm 'azurerm_virtual_network.old'` (does not delete Azure infrastructure). Import the intended object using `terraform import azurerm_virtual_network.main '/subscriptions/.../resourceGroups/.../providers/Microsoft.Network/virtualNetworks/main'`. Match HCL to actual attributes, run `terraform plan` and resolve any unintended create/delete/replace actions before applying. Remove obsolete configuration as appropriate so Terraform does not recreate it.
+
+**9. How do you use terraform state mv to refactor resource addresses without recreating infrastructure?**
+
+Rename the HCL address and migrate its state mapping together. For example `terraform state mv 'aws_instance.web' 'module.compute.aws_instance.web'` preserves the physical ID if the destination configuration is compatible. Prefer a declarative `moved` block (`from = aws_instance.web`, `to = module.compute.aws_instance.web`, on separate lines) for shared code because teammates can apply the migration consistently. Back up state, coordinate exclusive access, and inspect the plan: a pure address refactor should not destroy or recreate resources. Moving between independent states requires additional coordination and ownership verification.
+
+**10. Explain Terraform core, providers and backend architecture.**
+
+Terraform Core parses HCL, evaluates expressions, builds the dependency graph, compares desired configuration with refreshed state and orchestrates plan/apply. Providers are separately versioned plugins implementing resource schemas, read/create/update/delete operations and data sources via cloud APIs. The backend stores state and may provide locking or remote execution; it is initialized before provider operations. `terraform init` configures the backend and installs providers/modules; `terraform providers` shows provider requirements. Diagnose configuration errors in Core, API errors in the provider/cloud, and state access errors in the backend separately.
+
+**11. How do you enable native S3 backend state locking using use_lockfile?**
+
+With Terraform 1.10 or newer, set `use_lockfile = true` in the S3 backend and initialize again. Grant the execution role `s3:GetObject` and `s3:PutObject` on the state object and `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on its `.tflock` object, plus appropriate bucket listing and KMS permissions if needed. Example key `prod/network.tfstate` uses lock `prod/network.tfstate.tflock`. Enable versioning for recovery. DynamoDB locking is deprecated; during migration ensure all clients coordinate using compatible locking settings before removing the old mechanism. Test contention in a nonproduction environment.
+
+> Coverage: 26 of 108 question groups. Remaining questions are pending.
