@@ -4,13 +4,13 @@ Audited classification of 646 numbered source-derived study groups from 151 revi
 
 | Technology | Questions |
 | --- | ---: |
-| [AWS](01-AWS.md) | 159 |
-| [Terraform](02-Terraform.md) | 95 |
-| [Jenkins](03-Jenkins.md) | 60 |
-| [Docker](04-Docker.md) | 45 |
-| [Kubernetes](05-Kubernetes.md) | 176 |
-| [GitOps and Argo CD](06-GitOps-ArgoCD.md) | 11 |
-| [DevSecOps](07-DevSecOps.md) | 100 |
+| [AWS](01-AWS/01-AWS.md) | 159 |
+| [Terraform](02-Terraform/02-Terraform.md) | 95 |
+| [Jenkins](03-Jenkins/03-Jenkins.md) | 60 |
+| [Docker](04-Docker/04-Docker.md) | 45 |
+| [Kubernetes](05-Kubernetes/05-Kubernetes.md) | 176 |
+| [GitOps and Argo CD](06-GitOps-ArgoCD/06-GitOps-ArgoCD.md) | 11 |
+| [DevSecOps](07-DevSecOps/07-DevSecOps.md) | 100 |
 | Total | 646 |
 
 The GitOps file also contains eight separately labeled supplementary questions.
@@ -69,7 +69,7 @@ All seven files reorganized by subtopic and numbered continuously within each te
 
 ## Additional DevOps topics
 
-[Additional DevOps interview questions](08-Additional-DevOps-Topics.md): 385 extracted study entries plus an index of all 151 original interview files. Further extraction pending. These entries are separate from the 654 audited study entries in the original seven categories.
+[Additional DevOps interview questions](08-Additional-DevOps-Topics/08-Additional-DevOps-Topics.md): 385 extracted study entries plus an index of all 151 original interview files. Further extraction pending. These entries are separate from the 654 audited study entries in the original seven categories.
 
 Additional extraction batch 1: 8/151 files reviewed in this pass; 48 entries added, 79 total additional entries (including 31 seed entries). Reviewed: AMEX/DevOps_Engineer.md, Accenture/DevOps_Engineer.md, Accion_Labs/SRE.md, Accolite/DevOps_Engineer.md, Akamai/SRE.md, Alphadyne/DevOps_Engineer_1.md, Alphadyne/DevOps_Engineer_2.md, Altimetrik/SRE.md. Next: Amadeus_Labs/SRE.md onward.
 
