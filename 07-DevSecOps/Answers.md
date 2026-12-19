@@ -277,4 +277,117 @@ Provide application-level authentication using an identity provider such as Cogn
 
 For GKE use an internal load balancer or internal Gateway/Ingress when public access is unnecessary; configure private networking and appropriate firewall rules. For a public load balancer restrict permitted clients using supported source ranges, firewall policies or Cloud Armor depending on load balancer type. Require authentication and TLS; source IP filtering alone is insufficient. For standalone deployments bind private interfaces and restrict upstream firewalls. Verify actual frontend IP, backend exposure and health-check allowances, then test access from allowed and denied networks.
 
-> Coverage: 68 of 106 question groups. Remaining questions are pending.
+**65. How do you protect an API Gateway endpoint?**
+
+Use TLS, authentication and authorization appropriate to the API type: JWT authorizers for supported HTTP APIs, Cognito or Lambda authorizers for REST APIs, or IAM SigV4 for trusted AWS clients. Validate issuer, audience, expiration and scopes; enforce object-level authorization in the backend. Configure throttling, request validation where supported, access logging with sensitive fields excluded, and AWS WAF on supported REST API stages or an appropriate upstream edge. API keys identify usage-plan consumers but are not authentication. For private REST APIs use interface VPC endpoints and restrictive resource policies. Test expired tokens, cross-tenant access and rate limits.
+
+**66. How do you automate secure VM decommissioning and verify data sanitization?**
+
+Inventory the VM, attached disks, snapshots, backups, identities and DNS records; obtain owner approval and check legal holds. Drain traffic, revoke credentials, remove monitoring and network access, then delete the VM and explicitly handle retained disks and snapshots according to retention policy. For cloud storage use provider-supported deletion and cryptographic erasure where appropriate; destroying a dedicated encryption key requires checking all dependent resources and recovery obligations. For physical media follow an approved sanitization standard such as NIST SP 800-88. Record resource IDs, deletion events, key status and exceptions. Verify absence through inventory APIs and audit logs rather than claiming physical overwrite of cloud media.
+
+**67. How do you map an AWS IAM user to Kubernetes role-based access in EKS?**
+
+Prefer federated roles rather than permanent IAM users. On EKS clusters with access entries enabled, create an entry for the principal and map it to a Kubernetes group:
+```bash
+aws eks create-access-entry --cluster-name demo --principal-arn arn:aws:iam::123456789012:role/Developer --kubernetes-groups app-readers
+kubectl create role pod-reader --verb=get,list,watch --resource=pods -n app
+kubectl create rolebinding app-readers --role=pod-reader --group=app-readers -n app
+```
+The same access-entry mechanism supports eligible IAM user ARNs, but roles are preferred. Legacy clusters may use aws-auth ConfigMap mappings; migrate carefully. Test with the actual assumed identity and kubectl auth can-i list pods -n app. IAM authentication and Kubernetes authorization are separate.
+
+**68. What cloud security best practices do you follow?**
+
+Apply defense in depth: federated identities and MFA, least privilege, short-lived workload credentials, private networking and narrowly scoped firewall rules, encryption in transit and at rest, managed secrets, hardened images and patching. Enforce infrastructure policy through IaC review and organization guardrails. Enable centralized audit logs, vulnerability detection and alerting; maintain tested backups and incident response. In AWS, examples include IAM Identity Center, SCPs, CloudTrail, Config, GuardDuty and Security Hub. Track measurable controls such as public exposure, credential age, patch SLA and restore success. Adapt controls to workload classification rather than treating a checklist as proof of security.
+
+**69. Have you deployed a security application on Kubernetes? Describe it.**
+
+A suitable hands-on example is deploying Falco to a test Kubernetes cluster using its official Helm chart. Review chart values, driver compatibility and required privileges, install into a dedicated namespace, and forward alerts to a controlled monitoring destination. Verify pods and logs with kubectl get pods -n falco and kubectl logs -n falco -l app.kubernetes.io/name=falco --tail=50 (adjust labels to the release). Generate a benign authorized test event matching a rule, validate alert delivery and tune false positives. Restrict access to security telemetry and review resource overhead. In an interview distinguish this lab design from actual production experience; do not claim deployment experience you do not have.
+
+**70. What capabilities does an IAM role attached to EC2 grant, and how do you inspect its effective permissions?**
+
+An EC2 instance profile exposes temporary credentials for its associated IAM role through the instance metadata service. Applications using the AWS SDK default credential chain can call permitted AWS APIs without static keys. Require IMDSv2 and restrict metadata access from untrusted workloads. Inspect the instance profile and role using aws ec2 describe-instances, aws iam get-instance-profile, aws iam list-attached-role-policies and aws iam list-role-policies. Effective access also depends on resource policies, permission boundaries, SCPs, session policies and explicit denies. Use aws sts get-caller-identity on the instance to confirm identity and IAM simulation plus authorized test calls to validate access; simulation is not a complete substitute for real authorization evaluation.
+
+### Advanced
+
+**1. How do you implement identity federation? Include Azure AD and AWS IAM federation.**
+
+Federation exchanges trusted identity assertions for temporary access. For workforce access, configure Microsoft Entra ID as a SAML identity provider for AWS IAM Identity Center, assign users/groups to permission sets and provision identities through supported SCIM integration. Users authenticate with Entra MFA and obtain temporary AWS role credentials. For workloads use OIDC federation with a narrowly scoped trust policy validating issuer, audience and subject. In Azure, configure an app registration or managed identity federated credential and assign least-privilege Azure RBAC. Test token claims, role assignment and expiration; avoid broad wildcard trust and maintain emergency access procedures.
+
+**2. How do you secure AKS and integrate Microsoft Entra ID authentication?**
+
+Enable managed Microsoft Entra integration for AKS and choose Azure RBAC for Kubernetes authorization or native Kubernetes RBAC as appropriate. Assign groups scoped permissions, disable local accounts where feasible, and use kubelogin for supported client authentication. Use private API endpoints or restricted authorized IP ranges, network policies, workload identity, Key Vault CSI integration, approved images and Azure Policy. Enable audit/diagnostic logs and Defender capabilities as appropriate. Verify access using az aks get-credentials and kubectl auth can-i under the intended identity. Separate cluster administration from workload deployment and regularly review role assignments.
+
+**3. Compare long-lived IAM user credentials, GitHub Actions OIDC roles and Terraform workload identity federation.**
+
+Long-lived IAM access keys persist until revoked and create storage, rotation and leakage risks. GitHub Actions OIDC obtains a signed job identity token and exchanges it through AWS STS for temporary role credentials; restrict trust to the intended repository, branch or protected environment and audience sts.amazonaws.com. Terraform workload federation similarly exchanges a trusted runner identity for short-lived cloud credentials, for example HCP Terraform dynamic provider credentials or an OIDC-enabled CI runner. Terraform itself is not an identity provider. Scope plan/apply roles separately, avoid credentials in state or logs, and test trust-policy conditions and token expiry.
+
+**4. How do you enforce tenant isolation at the API layer in a multi-tenant application?**
+
+Derive tenant identity from a verified authentication token or server-side membership lookup, not an arbitrary client-supplied header. Enforce tenant authorization on every object access and operation, including list, export and background jobs. Scope database queries by tenant and consider row-level security or separate databases for stronger isolation. Include tenant identity in cache keys, queues and audit records. Use deny-by-default policies and automated cross-tenant tests, including attempts to access another tenant's object ID. Rate-limit per tenant and prevent sensitive information in errors. Gateway authentication alone cannot enforce backend object ownership.
+
+**5. How do AKS workloads consume Azure Key Vault secrets and handle secret rotation?**
+
+Enable AKS OIDC issuer and workload identity, create a managed identity with a federated credential bound to the exact service-account subject, and grant Key Vault Secrets User at the narrowest practical scope. Configure the Secrets Store CSI Driver and Azure provider with a SecretProviderClass referencing the vault and identity. Mount secrets as files; enable supported rotation polling. Applications must reload changed files, while environment variables sourced from synchronized Kubernetes Secrets generally require pod restart. Test rotation, permission denial and vault connectivity; avoid storing secret values in manifests or Terraform state.
+
+**6. How do you privately integrate a MySQL workload with Azure Key Vault without public traffic?**
+
+Use a private endpoint for Key Vault, disable public network access when supported by the design, and link the private DNS zone privatelink.vaultcore.azure.net to the workload VNet. Run the MySQL-consuming application in a connected subnet and authenticate to Key Vault using managed identity or AKS workload identity. Retrieve database credentials through SDK or CSI integration; MySQL itself does not automatically retrieve arbitrary vault secrets. Use private database connectivity and TLS. Verify DNS resolves the vault hostname to its private IP from the workload, then test authorized retrieval and denied public access. Check routing, DNS forwarding and RBAC if retrieval fails.
+
+**7. How do you respond when a developer accidentally commits AWS credentials to Git? How do you detect and remediate hardcoded passwords committed to a repository through CI security controls?**
+
+Treat committed credentials as compromised even if the repository is private. Immediately disable or revoke the exposed key, issue replacement credentials only where necessary, and investigate CloudTrail and other relevant logs for misuse. Preserve incident evidence and notify the security owner. Remove the secret from current code and coordinate history cleanup with git-filter-repo or an approved process; history rewriting does not revoke copies in forks or caches. Enable secret scanning, push protection and pre-commit/CI scanning such as Gitleaks. Block verified secret findings, use short-lived federation and a secret manager, and document remediation. Never print the detected secret in CI output.
+
+**8. How do you rotate Azure Key Vault secrets and PFX certificates used by Application Gateway and AKS ingress?**
+
+Create a new secret or certificate version in Key Vault and validate it before retiring the old version. For Application Gateway v2 use a supported user-assigned managed identity and a versionless Key Vault secret URI for the TLS certificate; ensure network access and secret-read permissions. Application Gateway periodically checks for newer versions. For AKS ingress use a supported CSI or certificate synchronization mechanism and confirm the ingress controller reloads the updated TLS secret. Validate certificate chain, SAN, expiry and served certificate using openssl s_client against the approved endpoint. Keep overlap for rollback and monitor expiry. Rotation behavior depends on the ingress implementation.
+
+**9. How do you implement dynamic secret rotation in Azure DevOps pipelines?**
+
+Use Azure DevOps service connections with workload identity federation rather than stored client secrets. Link a Key Vault-backed variable group or retrieve required secrets at runtime with AzureKeyVault@2 using a scoped service connection. Rotate the secret in Key Vault through an approved automation workflow, update dependent systems with overlap where possible, and validate the next pipeline run. Avoid pinning old secret versions unless explicitly required. Never echo secret variables; restrict variable-group and pipeline permissions. For truly dynamic database credentials use a supported broker with short TTL and revoke after use; Key Vault retrieval alone does not generate dynamic credentials.
+
+**10. How do you respond when credentials appear in CI/CD pipeline logs?**
+
+Stop affected jobs and restrict access to exposed logs. Revoke or rotate the credential immediately, investigate its use and identify all copies in artifacts, log aggregation, notifications and caches. Preserve necessary forensic evidence under restricted access before sanitizing logs according to policy. Correct the pipeline using credential bindings, secret variables, workload federation and disabled shell tracing around sensitive operations. Avoid passing secrets in command-line arguments or interpolated strings. Test with a dummy secret and verify masking and downstream log handling. Masking cannot guarantee protection against transformed or deliberately printed secrets.
+
+**11. How do you troubleshoot secret retrieval when a pod hosting Vault is unavailable?**
+
+Determine whether Vault is unavailable or only one pod has failed. Check kubectl get pods, describe pod, service endpoints, PVC health and Vault status from an authorized client. In an HA deployment verify active/standby status, storage quorum and seal state; restore failed replicas using the documented recovery procedure. Check DNS, TLS, Kubernetes auth configuration and token leases. Applications should retry with bounded backoff and handle expired credentials safely. Do not bypass authentication or expose cached secrets. For single-node Vault restore from a tested backup if necessary; design HA, auto-unseal with scoped KMS permissions and regular recovery drills.
+
+**12. How do you design an end-to-end DevSecOps pipeline? How do you integrate security checks into CI pipelines? Include fintech PCI-DSS and security tool integrations.**
+
+Design a pipeline with protected PRs, code review, secret scanning, SAST, dependency/SCA scanning, unit tests, IaC policy checks, container scanning, SBOM generation and artifact signing. Publish immutable artifacts only after required gates; deploy through approved GitOps or scoped release identities. Run DAST against authorized staging endpoints, enforce admission policies and monitor runtime threats. For PCI DSS scope the cardholder-data environment, segregate duties, protect audit evidence, enforce access controls and track vulnerability remediation under applicable requirements. Example tools: Gitleaks, SonarQube, Trivy, Checkov, Cosign and OPA/Kyverno. Define exception owners and expiry; passing tools does not itself certify compliance.
+
+**13. How do you scan container images throughout CI/CD?**
+
+Scan dependencies and base images during development, then scan the final built image in CI before publishing. Example: trivy image --severity HIGH,CRITICAL --exit-code 1 app:commit-sha. Generate an SBOM, sign the approved digest and enable registry rescanning to detect newly disclosed CVEs. Enforce admission policies for approved registries/signatures and monitor running workloads. Define severity, exploitability, fix availability and time-bound exceptions rather than ignoring all unfixed findings. Rebuild from patched bases and redeploy immutable digests; verify the deployed digest matches the scanned artifact.
+
+**14. How do you sign Helm charts?**
+
+For packaged Helm charts use provenance signing with a protected OpenPGP signing key:
+```bash
+helm package ./mychart --sign --key 'Release Signing Key' --keyring /secure/signing-keyring.gpg
+helm verify mychart-1.0.0.tgz --keyring /trusted/public-keyring.gpg
+```
+This creates a .prov file that must accompany the chart. Keyring format and signing configuration depend on Helm/GPG versions. For OCI charts consider an OCI-compatible signing and verification workflow such as Cosign where supported. Protect signing keys in CI, distribute trusted public keys independently, pin chart digests and enforce verification before deployment. Signing a chart does not automatically sign its referenced container images.
+
+**15. How do you enforce infrastructure security policy to prevent Terraform from applying an unrestricted security group rule?**
+
+Run Terraform plan in CI, export JSON with terraform show -json tfplan, and evaluate policy using OPA/Conftest, Sentinel or a supported IaC scanner. Deny ingress from 0.0.0.0/0 or ::/0 for prohibited ports such as SSH and RDP, including standalone security-group rule resources and inline rules. Account for unknown plan values and require review of exceptions. Apply only the approved saved plan using a restricted deployment role. Add preventive cloud guardrails where supported and AWS Config detection for out-of-band changes. Test both compliant and violating plans; protect plan files because they may contain sensitive values.
+
+**16. How do you enforce Azure tag and location policies using Terraform at scale?**
+
+Define Azure Policy initiatives for required tags and allowed locations, assign them at management-group or subscription scope through Terraform azurerm_policy_assignment resource variants appropriate to the scope, and use deny for prohibited locations. Use modify or append effects for supported tag scenarios, with a managed identity and remediation tasks for existing resources where required. Roll out in audit mode first, assess exceptions and then enforce. Store policy definitions and assignments in version control, use least-privilege deployment identities and monitor compliance. Terraform tags alone do not prevent resources created outside Terraform.
+
+**17. How do you harden Kubernetes control plane components?**
+
+For self-managed Kubernetes restrict API server exposure, enforce TLS and strong authentication, disable anonymous access where appropriate, use RBAC and Node authorization, enable audit logging and encrypt sensitive etcd data at rest. Restrict etcd network access and require mutual TLS; secure scheduler/controller-manager endpoints and kubelet authentication. Protect control-plane certificates and backups, patch supported versions and review CIS benchmark findings. For EKS/AKS/GKE the provider manages many control-plane settings; focus on supported endpoint, logging, identity and encryption controls. Test changes in staging to avoid locking out administrators.
+
+**18. How do you implement runtime threat detection using Falco or Sysdig?**
+
+Deploy Falco or a supported Sysdig runtime sensor using an approved configuration, with only required privileges and compatible kernel/eBPF support. Define rules for suspicious shell execution, unexpected sensitive-file access and abnormal process/network behavior. Route structured alerts to SIEM with workload identity and namespace metadata, tune expected activity and test using benign authorized events. Monitor sensor coverage and dropped events. Runtime alerts are detective controls; integrate incident triage, workload isolation and evidence preservation through approved response procedures. Avoid automatic destructive actions based on a single noisy rule.
+
+**19. How do you enforce GDPR, HIPAA or PCI-DSS compliance in CI/CD?**
+
+Translate applicable legal and contractual obligations into scoped controls with compliance owners. GDPR emphasizes lawful processing, minimization and privacy safeguards; HIPAA requires applicable administrative, physical and technical safeguards; PCI DSS specifies controls for payment-account data environments. In CI/CD enforce reviewed changes, least privilege, secret handling, vulnerability gates, encryption configuration and audit evidence. Use synthetic test data rather than regulated production data. Track exceptions, retention and access reviews; maintain required agreements and incident procedures. Automated checks support compliance but cannot establish legal compliance or certification on their own.
+
+> Coverage: 93 of 106 question groups. Remaining questions are pending.
