@@ -164,4 +164,156 @@ An executor is a Jenkins execution slot on a node. A node with four executors ca
 
 Kubernetes agents provide ephemeral, isolated build pods, elastic capacity and reproducible tool images. The Kubernetes plugin provisions pods on demand and removes them after builds. Drawbacks include image pull latency, cluster scheduling limits, ephemeral workspaces, networking issues and privileged-build risks. Use pod resource requests/limits, scoped service accounts, approved images, external caches and artifact storage. Prefer rootless builders over mounting the host Docker socket.
 
-> Coverage: 33 of 61 question groups. Remaining questions are pending.
+**29. How do you implement dependency and build caching in Jenkins?**
+
+Cache dependencies using tool-native caches keyed by lockfile, OS, architecture and tool version. For Maven use a persistent or remote repository cache and mvn -B verify; for npm use npm ci with a cached npm download directory, not an uncontrolled node_modules tree. Ephemeral Kubernetes agents can use a scoped PVC or remote cache. Docker BuildKit supports registry-backed caches. Measure cache hit rates and avoid sharing writable caches across untrusted builds. Never cache credentials; invalidate corrupt caches and periodically verify clean builds.
+
+**30. How do you move build execution between Jenkins agents without losing required artifacts?**
+
+Use stash/unstash for small files needed by later stages in the same run, or an external artifact repository for large or durable artifacts. Example:
+```groovy
+pipeline {
+  agent none
+  stages {
+    stage('Build') {
+      agent { label 'linux-build' }
+      steps {
+        sh 'mvn -B package'
+        stash name: 'jar', includes: 'target/*.jar'
+      }
+    }
+    stage('Test artifact') {
+      agent { label 'linux-test' }
+      steps {
+        unstash 'jar'
+        sh 'ls -l target/'
+      }
+    }
+  }
+}
+```
+Stashes are normally scoped to a run; archiveArtifacts retains downloadable artifacts according to retention settings. Publish large binaries to Nexus, Artifactory or S3 with checksums and immutable identifiers. Never assume two agents share a workspace.
+
+**31. What are Jenkins shared libraries? Explain library structure, definition and invocation.**
+
+Shared libraries centralize reusable Pipeline logic. A library repository typically contains vars/buildApp.groovy (global step), src/org/example/Helper.groovy (classes) and resources/ (static files). Configure its SCM and default version in Manage Jenkins → System → Global Pipeline Libraries, or at folder scope. Example vars/buildApp.groovy: def call() { sh 'mvn -B verify' }. Invoke in Jenkinsfile using @Library('ci-lib@v1.2') _ followed by buildApp() inside steps. Pin reviewed versions, test library changes and restrict write access to trusted libraries because trusted code can bypass sandbox restrictions.
+
+**32. How do you integrate quality checks into Jenkins? How do you integrate SonarQube into Jenkins?**
+
+Run linting, unit tests, dependency scans and static analysis before publishing. Configure SonarQube server and token in Jenkins, install SonarQube Scanner plugin and configure a webhook to /sonarqube-webhook/ with a secret where supported. Example stages:
+```groovy
+stage('Analysis') {
+  steps {
+    withSonarQubeEnv('SonarQube') {
+      sh 'mvn -B verify sonar:sonar'
+    }
+  }
+}
+stage('Quality Gate') {
+  steps {
+    timeout(time: 10, unit: 'MINUTES') {
+      waitForQualityGate abortPipeline: true
+    }
+  }
+}
+```
+The gate evaluates configured conditions such as new-code coverage, duplication and reliability/security ratings. Publish test reports even on failure. Verify scanner logs, task ID and webhook delivery if the gate hangs.
+
+**33. How do you manage SonarQube tokens securely?**
+
+Create a scoped SonarQube analysis token and store it as Secret text in Jenkins Credentials. Associate it with the configured SonarQube installation and use withSonarQubeEnv, or bind with withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) when the scanner supports that environment variable. Avoid Groovy interpolation of secrets, echoing tokens or storing them in Git. Use folder-scoped credentials, trusted agents and periodic rotation. Masking is not a security boundary against malicious pipeline code.
+
+**34. How do you grant users view-only access to selected Jenkins jobs?**
+
+Use an authorization strategy such as Role-based Authorization Strategy or Matrix Authorization. Grant the user minimal Overall/Read and Job/Read on the intended jobs and required parent folders; avoid Job/Build, Job/Configure, Job/Delete and credential permissions. For role strategy, define an item role with a narrowly anchored full-name regex and assign it to the user or identity-provider group. Test using a non-admin account. Review inherited permissions because broader grants may override intended restrictions.
+
+**35. What are the tradeoffs of a standalone Jenkins server setup?**
+
+A standalone controller is simple and inexpensive for small teams, but combining controller and builds creates CPU, memory and disk contention and a larger security blast radius. A single host is also a failure point. For production set controller executors to zero, use dedicated or ephemeral agents, persistent storage, backups, monitoring and tested recovery. Jenkins does not automatically become highly available by running two controllers against the same home directory. Define RTO/RPO and use a supported recovery architecture.
+
+**36. How do you deploy a Python application to AWS using Jenkins?**
+
+For a Python web app, check out code, create a virtual environment, install locked dependencies, run pytest and linting, build a container, scan it and push to ECR. Deploy to ECS or EKS using a scoped AWS role, or update GitOps configuration for Argo CD. Example build commands: python -m venv .venv; .venv/bin/pip install -r requirements.txt; .venv/bin/pytest; docker build -t app:$GIT_COMMIT . Authenticate ECR with aws ecr get-login-password piped to docker login --password-stdin. Deploy the immutable digest, verify health and roll back to the prior approved digest if necessary.
+
+**37. Which Jenkins plugins support AWS-based CI/CD and what are their roles?**
+
+Common integrations include AWS Credentials (AWS credential bindings), Pipeline: AWS Steps (withAWS and selected AWS operations), Amazon EC2 (dynamic EC2 agents), Amazon ECR (registry authentication integration where supported), Kubernetes (ephemeral EKS agents), Docker Pipeline (image build/run operations), Git and Credentials Binding. AWS CLI and SDKs can often replace service-specific plugins. Prefer short-lived IAM roles over static access keys. Check plugin compatibility, maintenance and security advisories before installation; install only required plugins.
+
+**38. Compare Jenkins and GitHub Actions.**
+
+Jenkins is a self-managed automation server with extensive plugins, flexible agents and Groovy pipelines. GitHub Actions integrates workflows, events, permissions and hosted or self-hosted runners directly with GitHub. Jenkins fits heterogeneous SCM, legacy integrations and custom infrastructure; Actions reduces controller administration for GitHub-centric teams. Compare runner costs, network access, compliance, secret handling and maintenance. Both can build immutable artifacts and integrate with GitOps; neither requires direct production cluster access.
+
+**39. How do you create a new Jenkins job by copying an existing job?**
+
+Select New Item, enter the new job name, use Copy from with the existing job's full name, then save. Review SCM repository, branch, credentials, triggers, parameters, agent labels, artifact paths and deployment destinations before enabling builds. Disable copied production triggers until verified. Copying configuration does not automatically migrate build history or external dependencies. For many similar jobs prefer Job DSL, multibranch pipelines or shared libraries to avoid configuration drift.
+
+**40. How do you establish connectivity and authentication between Jenkins and Kubernetes?**
+
+For EKS, use an agent IAM role or short-lived assumed role, configure EKS access entries or the applicable authentication mapping, and grant least-privilege Kubernetes RBAC. Run aws eks update-kubeconfig --region REGION --name CLUSTER, then kubectl auth can-i patch deployments -n app and kubectl get pods -n app. Ensure the agent can reach the API endpoint and resolve DNS; private endpoints require appropriate VPC connectivity. For other clusters use scoped service-account credentials or identity federation. Separate agent provisioning permissions from deployment permissions and avoid cluster-admin kubeconfigs.
+
+**41. How do you integrate Jenkins monitoring with Nagios?**
+
+Monitor controller HTTP availability, queue length, executor utilization, disk space, JVM heap and agent connectivity. Nagios can use check_http for the Jenkins login endpoint and check_disk/check_load on hosts through an approved agent. For deeper metrics use the Jenkins Prometheus or metrics integration and a Nagios-compatible check or bridge. Authenticate API checks with a scoped token, use TLS, configure warning/critical thresholds and alert on sustained conditions. Test alerts and include runbook links; HTTP 200 alone does not prove builds are healthy.
+
+
+### Advanced
+
+**1. How do you troubleshoot a Jenkins pipeline that runs but does not build?**
+
+First distinguish a queued run, skipped stage, successful no-op and actual build failure. Inspect console output, stage view, parameters, when conditions, branch filters, agent labels and workspace checkout. Verify the expected commit with git rev-parse HEAD and check build command exit codes and artifact timestamps. Look for catchError, returnStatus or shell constructs that suppress failures. If queued, inspect executor capacity and provisioning logs. Reproduce on a clean agent and correct the specific condition rather than blindly restarting Jenkins.
+
+**2. How would you reduce a Jenkins pipeline runtime from one hour to twenty minutes?**
+
+Measure stage durations and queue time before optimizing. Identify the critical path and parallelize independent tests, lint and scans; shard tests with deterministic reporting. Cache locked dependencies and BuildKit layers, use right-sized agents and avoid repeated checkout or rebuilding the same artifact. Move slow non-blocking reports off the critical path only when policy permits. Compare median and p95 runtime over representative builds, retaining quality gates. A 60-to-20-minute target requires measured bottleneck removal, not simply disabling tests.
+
+**3. How do you troubleshoot intermittent kubectl apply timeouts during Jenkins deployment to EKS?**
+
+Capture exact error and timestamps; distinguish DNS/TCP/TLS timeout, API throttling, admission webhook delay and rollout timeout. From the same agent run aws sts get-caller-identity, kubectl --request-timeout=20s get --raw=/readyz and kubectl auth can-i patch deployments -n app. Check private endpoint routing, security groups, DNS, proxy settings, EKS control-plane logs and webhook latency. Use bounded retries with backoff for transient idempotent operations, not authorization or validation failures. Separate kubectl apply from kubectl rollout status --timeout=5m and investigate pod events if rollout fails.
+
+**4. How do you diagnose memory issues in a Jenkins pipeline?**
+
+Identify whether memory pressure is on controller JVM, agent JVM, build subprocess or container. Inspect controller logs, GC metrics, heap usage, agent disconnects and OS OOM logs; for Kubernetes check kubectl describe pod and previous container logs for OOMKilled. Compare requests/limits with actual usage. Tune build parallelism, Maven/Gradle or Node heap settings, and agent size based on profiling. Avoid loading huge files into Groovy CPS state. Capture heap dumps only with authorization because they may contain secrets. Validate under representative concurrent load.
+
+**5. How do you investigate a pipeline that fails only on Tuesdays without code changes?**
+
+Compare Tuesday failures against successful runs using timestamps, commit SHA, agent image, dependency versions and environment. Check scheduled backups, patching, credential rotation, certificate expiry, cron jobs, registry maintenance, network changes and weekly load spikes. Correlate Jenkins queue, controller and infrastructure logs with the failure window. Reproduce under equivalent conditions or run a controlled diagnostic job. Pin dependencies and agent images to eliminate hidden drift. Do not assume a weekly pattern proves a particular root cause; document evidence and verify the fix on subsequent Tuesdays.
+
+**6. How do you manage CI/CD pipelines consistently across multiple cloud environments?**
+
+Standardize build/test/scan logic in versioned shared libraries and produce one immutable artifact. Keep cloud-specific deployment adapters and Terraform modules behind consistent interfaces. Use workload federation or short-lived roles for AWS, Azure and GCP, environment-specific configuration, protected approvals and common policy gates. Centralize observability and artifact metadata while respecting network and data residency boundaries. Test each adapter and use staged promotion. Avoid pretending provider-specific IAM, networking and managed services are identical.
+
+**7. How do you trigger a Jenkins pipeline only after a specified number of commits have been pushed?**
+
+Jenkins has no universal built-in trigger that reliably counts commits across arbitrary pushes. Implement an authenticated webhook receiver or scheduled check that persists the last successfully processed SHA per branch. Fetch the branch and count with git rev-list --count LAST_SHA..HEAD after confirming ancestry using git merge-base --is-ancestor. Trigger once the threshold is met, deduplicate events and update the checkpoint atomically according to the success policy. Handle force pushes, merge commits, concurrent events and shallow clones explicitly. A quiet period is time-based, not a commit counter.
+
+**8. How do you design a CI/CD pipeline for both cloud and on-premises deployments?**
+
+Use common CI stages for checkout, tests, scanning, signing and publishing immutable artifacts. Define separate deployment adapters for cloud Kubernetes/ECS and on-premises Kubernetes or VMs. Place agents in appropriate network zones with outbound connectivity and scoped credentials; use pull-based GitOps where practical to avoid opening inbound deployment access. Store environment configuration separately, enforce approvals and validate health after deployment. Plan registry mirroring for restricted networks, consistent audit logs, rollback and disaster recovery. Never embed environment credentials in the artifact.
+
+**9. How do you troubleshoot a Jenkins deployment that succeeds in development but fails in production?**
+
+Compare exact artifact digest, configuration, secrets, IAM/RBAC, network policies, resource limits, admission policies, database schema and dependency endpoints. Inspect Jenkins logs and destination events; for Kubernetes use kubectl describe deployment, kubectl get events and kubectl logs in the production namespace with authorized access. Verify approvals and rollout status. Reproduce differences in a production-like staging environment, not by weakening production security. Roll back if service impact warrants it and document the root cause and preventive tests.
+
+**10. How do you manage concurrent Jenkins builds without degrading performance?**
+
+Measure queue wait, CPU, memory, I/O and agent provisioning latency. Set controller executors to zero and size agent executor counts to actual resource capacity. Use labels, ephemeral agents, throttling and quotas to prevent noisy neighbors. disableConcurrentBuilds() serializes runs of the same job when needed; Lockable Resources can protect shared deployment targets. Isolate workspaces and cache writes, and avoid concurrent production changes. Scale based on p95 queue time and utilization rather than maximizing executor count.
+
+**11. How do you implement automatic rollback in CI/CD?**
+
+Record the previous known-good immutable artifact and configuration before deployment. Deploy the candidate, run readiness and smoke checks, and evaluate service metrics. On verified failure, restore the prior version using the platform's supported mechanism, then verify recovery. For Kubernetes a controlled rollout undo may work when revision history exists; in GitOps revert the Git change instead. Use timeouts and bounded retries, alert operators, and account for irreversible database migrations. A rollback failure must escalate rather than loop indefinitely.
+
+**12. How do you troubleshoot a stuck Jenkins job?**
+
+Determine whether the job is queued, waiting for input/lock, provisioning an agent, executing a shell command or stalled in controller orchestration. Inspect stage view, console timestamps, queue reason and agent logs. Check external dependency timeouts, deadlocks, executor availability and network connectivity. Apply timeout blocks to bounded operations and abort safely if necessary; verify subprocess cleanup and release of locks. Collect controller thread dumps for suspected JVM stalls with appropriate access. Fix root cause before rerunning and avoid force-killing the controller as a first step.
+
+**13. How do you back up Jenkins jobs, configuration and authentication data?**
+
+Back up JENKINS_HOME configuration, jobs, users, plugins and required secret material including secrets/ and master.key together using encrypted, access-controlled backups. Preserve external artifact stores and configuration-as-code separately. Use consistent snapshots or a controlled quiet period to avoid inconsistent state. Exclude disposable workspaces and caches only after confirming recovery requirements. Test restoration on an isolated controller with matching Jenkins/plugin versions, validate credentials and jobs, and document RPO/RTO. Never publish backup contents or encryption keys in Git.
+
+**14. How do you troubleshoot intermittent Jenkins artifact upload failures?**
+
+Capture HTTP status, request ID, artifact size, checksum and timing. Distinguish 401/403 authentication, 413 size limits, 429 throttling, 5xx service failures and network timeouts. Check repository quotas, proxy limits, TLS, token expiry and agent connectivity. Use bounded exponential backoff for transient errors and resumable or multipart upload where supported. Publish immutable coordinates and verify checksum after upload; do not blindly overwrite releases. Correlate repository and proxy logs and alert on repeated failures.
+
+**15. How do you troubleshoot and restore a failed Jenkins controller?**
+
+Assess controller process, host/container health, disk space, JVM logs and recent plugin/configuration changes. Preserve logs and take a snapshot before destructive recovery. If the controller cannot start, restore a tested JENKINS_HOME backup to an isolated compatible Jenkins instance, including required secrets and plugin versions. Validate configuration, credentials, agents and jobs before switching traffic. Prevent duplicate controllers from running the same jobs; reconcile interrupted deployments and queued builds. Document incident timeline, RPO/RTO and preventive actions such as monitoring and restore drills.
