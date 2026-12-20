@@ -520,4 +520,206 @@ Yes. A buildspec can be shared across CodeBuild projects if runtime, paths, vari
 
 A typical EKS workflow provisions VPC, IAM, cluster/node capacity and add-ons with Terraform; CI tests, scans and builds an image, pushes to ECR and updates GitOps manifests. Argo CD or approved CD deploys to EKS. Use ALB controller/Ingress, Route 53, ACM, Secrets Manager, CloudWatch/Prometheus and autoscaling as needed. Verify rollout, health and metrics, then roll back via Git if necessary. Describe only actual project experience.
 
-> Coverage: 129 of 179 question groups. Advanced questions pending.
+### Advanced
+
+**1. How do users access applications deployed in private subnets?**
+
+Expose private applications through an internet-facing ALB in public subnets, forwarding to private EC2/ECS/EKS targets. Route 53 alias and ACM certificate provide DNS and TLS; target security groups permit only ALB traffic. For internal users use an internal ALB with VPN, Direct Connect or approved private access. NAT is for outbound connectivity, not inbound publishing. Verify target health, routes and authentication; keep workload IPs private.
+
+**2. How does traffic flow from Route 53 to backend pods?**
+
+Route 53 resolves the application hostname to an ALB alias. The client establishes HTTPS to the ALB, whose listener rules select a target group configured by AWS Load Balancer Controller from Kubernetes Ingress. In IP target mode traffic reaches pod IPs; instance mode forwards through node ports and Kubernetes service routing. Security groups, VPC CNI and readiness/health checks must align. Inspect kubectl describe ingress, endpoints and ELB target health; DNS does not forward HTTP packets itself.
+
+**3. How do you migrate an application from a public EC2 instance to private subnets with HTTPS and high availability? How do you migrate an EC2 application from public to private subnets without downtime and with a rollback plan?**
+
+Build private application capacity across two AZs behind a public ALB, using an approved AMI or immutable image. Replicate data and externalize sessions, configure ACM HTTPS and health checks, and restrict instance ingress to ALB SG. Test new capacity via a separate hostname. Shift traffic gradually with Route 53 weighted records or ALB target groups when both deployments can be registered. Monitor errors, latency and data consistency. Retain old capacity and reverse traffic weights for rollback; avoid incompatible database migrations. Retire public instance only after validation.
+
+**4. How would you connect an AWS VPC to an IBM Cloud VPC?**
+
+Use redundant IPsec site-to-site VPN connections between AWS VGW/TGW and IBM Cloud VPN gateway, or private connectivity through supported Direct Connect/IBM Direct Link partners. Allocate nonoverlapping CIDRs, configure BGP or static routes, compatible encryption parameters and firewall rules. Test tunnel failover, MTU and DNS resolution. Restrict routes to necessary prefixes and monitor tunnel health. Exact configuration depends on IBM gateway capabilities and connectivity provider.
+
+**5. How do you resolve subnet IP exhaustion and maintain connectivity to existing instances? Can an existing subnet CIDR be extended, and can instances in a new subnet communicate with old instances?**
+
+An existing AWS subnet CIDR cannot be expanded in place. Add a nonoverlapping secondary VPC CIDR if necessary, create larger subnets and migrate or scale workloads into them. Existing and new subnets in the same VPC can communicate through local routes subject to SG/NACL controls. For EKS consider prefix delegation, custom networking and IP utilization. Check available addresses with describe-subnets, account for reserved IPs and endpoints, and migrate gradually without deleting occupied subnets.
+
+**6. How do you configure Transit Gateway attachments and VPC route tables? Explain attachment subnet selection and CIDR routing.**
+
+Create a TGW and VPC attachments selecting one attachment subnet per participating AZ. Associate attachments with appropriate TGW route tables and enable propagation or static routes for permitted CIDRs. In workload subnet route tables add remote CIDR routes targeting TGW. Ensure return routes and attachment AZ coverage. For example VPC A 10.0.0.0/16 routes 10.1.0.0/16 to TGW, and B has reciprocal routing. Inspect attachment state, TGW route search and flow logs. Avoid overlapping prefixes and unintended propagation.
+
+**7. How do you isolate traffic between VPCs attached to Transit Gateway?**
+
+Use separate TGW route tables for production, development and shared services. Associate each attachment with its intended table and propagate only authorized prefixes; add static or blackhole routes where required. Shared services can have controlled return routes without enabling all spoke-to-spoke connectivity. Enforce SGs, NACLs and centralized inspection as appropriate. Test allowed and denied paths using Reachability Analyzer and application probes. Route segmentation is not a substitute for workload authorization.
+
+**8. How can overlapping VPC CIDRs communicate without Transit Gateway?**
+
+VPC peering cannot connect overlapping CIDRs. For service-specific access use PrivateLink: expose a provider service through NLB and create interface endpoints in consumer VPCs, which use local IPs. For broader connectivity use carefully designed NAT/proxy appliances translating overlapping addresses into unique ranges, or renumber networks. Validate DNS, return paths and application protocol compatibility. PrivateLink is not general bidirectional network routing.
+
+**9. How do you allow VPC A to initiate connections to VPC B while preventing B from initiating connections to A?**
+
+Provide routes in both directions for response traffic, but configure B's security group to permit inbound connections only from approved A sources and A's security group to deny unsolicited inbound from B. Stateful SGs automatically permit responses to established connections. NACLs are stateless and require return-port rules; avoid relying on routes alone for directionality. Use application authentication and test both initiation directions. Existing unrelated rules must also be reviewed.
+
+**10. How do you troubleshoot RDS performance issues?**
+
+Start with CloudWatch CPUUtilization, FreeableMemory, DatabaseConnections, storage latency/IOPS and replica lag. Use CloudWatch Database Insights or available engine performance tools to identify top SQL and waits. Inspect slow query logs, execution plans, indexes, locks and connection pool behavior. Determine whether bottleneck is CPU, memory, I/O or contention before resizing. Test query/index changes and monitor regression. Use RDS Proxy for connection storms, replicas for suitable reads and storage tuning for I/O constraints.
+
+**11. How would you restrict an RDS database to one concurrent user session?**
+
+Enforce limits at the database role or application pool rather than security groups, which cannot count SQL sessions. PostgreSQL supports ALTER ROLE app CONNECTION LIMIT 1; MySQL supports per-account MAX_USER_CONNECTIONS settings. Engine-specific privileges and administrative exceptions apply. A single connection can serialize requests and reduce availability, so use only when required. Test concurrent login behavior and consider a queue or transaction-level lock if the actual requirement is single-operation concurrency.
+
+**12. How do you perform an RDS major engine version upgrade? Discuss MySQL major-version upgrade; source version 7.0 is questionable.**
+
+Verify supported upgrade paths with describe-db-engine-versions and engine release notes; MySQL 7.0 is not a standard MySQL major release. Snapshot and test restore, check compatibility of SQL, drivers, parameter groups and extensions, and run prechecks. Set target engine_version and allow_major_version_upgrade=true when using Terraform for supported RDS instances. Use RDS Blue/Green Deployments where supported or a maintenance window. Monitor replication/upgrade events and validate queries. Major-version downgrade generally requires restoring or migrating to a separate instance.
+
+**13. How do you optimize costs specifically for ECS, RDS and ElastiCache?**
+
+For ECS rightsize task CPU/memory, autoscale, use Fargate Spot or EC2 Spot for interruptible workloads and commitments for stable usage. For RDS rightsize instance/storage, optimize queries, use reserved capacity where suitable and remove unused replicas after review. For ElastiCache rightsize nodes/shards, tune TTL and eviction, use reserved nodes or serverless based on traffic profile. Monitor utilization, latency and unit costs; do not sacrifice required redundancy blindly.
+
+**14. How do you configure a cross-region RDS read replica between India and London?**
+
+For supported RDS engines create a cross-region read replica from source ap-south-1 to destination eu-west-2 using source DB ARN, destination subnet group, security groups and KMS key as applicable. Enable source automated backups and verify engine/version support. Example CLI in destination region: aws rds create-db-instance-read-replica --db-instance-identifier london-replica --source-db-instance-identifier SOURCE_ARN --region eu-west-2. Supply required encryption/network options. Monitor ReplicaLag and test promotion; replication is asynchronous and incurs transfer/standby costs.
+
+**15. How do you migrate an RDS database with minimal downtime? Explain ongoing data synchronization during migration.**
+
+Use AWS DMS full load plus CDC or supported native replication/Blue-Green deployment. Assess schema, extensions and data types, prepare target, enable source transaction logging and configure replication connectivity/permissions. Run initial load while source serves traffic, then continuously replicate changes. Validate row counts, checksums and application queries. At cutover quiesce writes, wait for CDC lag to reach acceptable bounds, switch endpoint and resume. Keep source protected for rollback; reverse replication requires explicit planning.
+
+**16. How do you migrate an on-premises PostgreSQL database to the cloud?**
+
+Assess PostgreSQL versions, extensions, roles, size and downtime requirements. Establish VPN/Direct Connect or secure approved connectivity. For small databases use pg_dump/pg_restore; for low downtime use native logical replication or AWS DMS full load + CDC to RDS/Aurora PostgreSQL. Migrate schema, sequences, roles and unsupported objects separately as needed. Validate data and performance, freeze writes at cutover and switch application secrets/DNS. Test backups and rollback; monitor replication slots and WAL growth.
+
+**17. How do you verify data loss during database failback?**
+
+Record last committed transaction markers or application event IDs before failover, compare source/target replication positions and reconcile transaction counts, checksums and business ledgers. PostgreSQL WAL LSN or MySQL GTID/binlog positions can help identify replication gaps, but application-level reconciliation is essential. Freeze writes before failback and synchronize changes from the promoted primary. Investigate missing or duplicate transactions and restore/replay only verified records. Document actual RPO; do not infer zero loss from healthy status alone.
+
+**18. How do you promote a cross-region RDS read replica during regional failure while controlling standby costs?**
+
+Maintain a cross-region read replica with capacity sized for DR objectives, potentially smaller than primary if tested and resize time fits RTO. Monitor lag and replication health. During outage confirm primary fencing, promote replica using aws rds promote-read-replica --db-instance-identifier NAME --region REGION, update application endpoint/secrets and scale if required. Validate writes and data consistency. Promotion breaks replication; rebuild reverse replication for failback. Compare warm standby with snapshot-based recovery for cost/RPO tradeoffs.
+
+**19. How do you preserve transaction consistency and handle in-flight writes during database failover?**
+
+Use database transactions and durable commit semantics, application idempotency keys and retry policies for ambiguous outcomes. During planned failover quiesce writes and wait for replication catch-up; during unplanned failover fence old primary to avoid split brain. Reconnect clients through supported endpoints/proxy and retry only operations that can be safely deduplicated. Reconcile in-flight transactions against durable business records and outbox events. Synchronous and asynchronous replication have different loss guarantees; measure RPO and test failures.
+
+**20. Why might an IAM administrator be denied S3 access?**
+
+AdministratorAccess does not override explicit denies. Check SCPs, permissions boundaries, session policies, bucket policy, VPC endpoint policy, Block Public Access and KMS key policy. Cross-account objects may have ownership or resource-policy constraints. Run aws sts get-caller-identity and inspect CloudTrail error context; use IAM policy simulator where applicable, noting its limitations. Correct the narrow policy conflict rather than disabling organizational controls. For SSE-KMS access verify decrypt permission and key trust.
+
+**21. How do you inventory EC2 instances and attached EBS volumes across 50–60 AWS accounts?**
+
+Use AWS Organizations to enumerate accounts and assume a read-only inventory role in each, then enumerate enabled regions and call DescribeInstances and DescribeVolumes with pagination. Join volume attachments to instance IDs and record account, region, tags, encryption, size and state. AWS Config aggregator or Resource Explorer can supplement inventory. Handle throttling with bounded concurrency/backoff and record inaccessible accounts explicitly. Store encrypted results centrally and schedule reconciliation; never assume one region covers all resources.
+
+**22. When would you host a frontend on S3 and CloudFront instead of EKS?**
+
+Use S3 + CloudFront for static HTML/CSS/JS or a client-rendered SPA that does not need server-side execution. It reduces cluster overhead and provides edge caching. Use private S3 origin with OAC, ACM, WAF and versioned assets. EKS is appropriate for server-side rendering, dynamic runtime or tightly coupled services requiring Kubernetes. A hybrid design serves static frontend through CloudFront and API through ALB/EKS. Configure CORS, cache policy and authentication carefully.
+
+**23. Design an event-driven data ingestion architecture using S3, Lambda and SNS.**
+
+Upload objects to an encrypted S3 input bucket/prefix. S3 events invoke Lambda directly or through SQS/EventBridge for buffering; Lambda validates metadata, processes objects and publishes status to SNS for subscribers. Store processing state in DynamoDB using object version/event identity for idempotency. Separate output prefix to avoid recursive triggers. Configure retries, DLQ where supported, concurrency, least-privilege IAM and CloudWatch alarms. For large/long jobs use Step Functions or container workers. Test duplicate and out-of-order events.
+
+**24. How do you protect backups against simultaneous regional and multi-cloud outages?**
+
+Define RPO/RTO and maintain independent encrypted backups across accounts, regions and, when justified, a second cloud or offline immutable storage. Use AWS Backup cross-region/account copies and Vault Lock or S3 Object Lock as appropriate. Keep independent credentials and key recovery procedures; avoid shared failure domains. Verify export formats and restore compatibility in the alternate cloud. Regularly test restoration, checksum integrity and application recovery. Replication alone may propagate corruption, so retain point-in-time versions.
+
+**25. How do you accelerate large S3 uploads and verify uploaded parts after an interrupted multipart upload?**
+
+Use multipart upload with parallel parts, suitable part size and retries; consider S3 Transfer Acceleration for geographically distant clients after measuring cost/performance. Persist upload ID and part numbers/ETags. After interruption call aws s3api list-parts --bucket BUCKET --key KEY --upload-id ID and compare uploaded parts with local manifest/checksums, then upload missing parts and complete using ordered part metadata. Multipart ETag is not generally a whole-file MD5. Use supported checksum validation and lifecycle abort rules for abandoned uploads.
+
+**26. How do you configure Auto Scaling based on memory and disk utilization?**
+
+Install CloudWatch Agent on ASG instances to publish memory and filesystem utilization with consistent dimensions, including AutoScalingGroupName where configured. Create an aggregate metric or metric math representing per-instance utilization and use target tracking when metric scales proportionally with capacity, or step scaling alarms otherwise. Disk fullness may require storage expansion/cleanup rather than adding instances if data is local. Configure warmup, cooldown and min/max bounds. Test scaling under load and monitor missing metrics.
+
+**27. How do you roll out a new AMI using an Auto Scaling group launch template?**
+
+Build and test a new AMI, create a new launch template version referencing it, and update ASG to the explicit version. Start instance refresh with minimum healthy percentage, warmup, checkpoints and alarms/rollback settings where supported. Example: aws autoscaling start-instance-refresh --auto-scaling-group-name GROUP. Verify new instances boot, register healthy and serve traffic before old capacity drains. Retain previous AMI/template and roll back if metrics degrade. Ensure capacity quotas and compatible data migrations.
+
+**28. How do you handle slow EC2 initialization and premature replacement during Auto Scaling?**
+
+Measure boot and application readiness using cloud-init logs, ASG activities and target health. Increase health check grace period and default instance warmup based on measured initialization; use lifecycle hooks to hold instances in Pending:Wait until bootstrap completes, with heartbeat and timeout handling. Bake dependencies into AMIs, use reliable private artifact access and avoid slow startup downloads. Configure meaningful readiness checks and monitor failures. Do not mask genuine unhealthy instances with unlimited grace periods.
+
+**29. How do you design a serverless application using AWS Lambda? Give a real-world Lambda use case.**
+
+Example: an order-processing API uses API Gateway for authenticated requests, Lambda for validation and business logic, DynamoDB for durable records, SQS for asynchronous fulfillment and SNS for notifications. Use conditional writes/idempotency keys, least-privilege execution roles, encryption and DLQ/redrive. Deploy with Terraform/SAM, publish versions and aliases, configure concurrency and alarms. Use Step Functions for multi-step workflows and S3 for large payloads. Load-test quotas and retry behavior; avoid claiming exactly-once execution.
+
+**30. How do you shift traffic between EKS clusters in different regions during an outage?**
+
+Deploy independent EKS clusters and ALBs in two regions, with replicated images/configuration and a data strategy that supports failover. Route 53 failover/weighted aliases or Global Accelerator direct traffic to healthy regional endpoints. Monitor application-level health rather than only cluster status. During outage fence writes if necessary, promote data tier, confirm secondary capacity and shift traffic. Validate errors, latency and data consistency. Restore replication and perform controlled failback; DNS caching can delay convergence.
+
+**31. How do you optimize AWS Lambda cold starts?**
+
+Reduce package size and initialization work, reuse SDK clients outside handler, avoid unnecessary network calls and choose suitable memory/architecture. Use provisioned concurrency for latency-critical predictable traffic or SnapStart for supported runtimes/configurations after checking compatibility. Monitor Init Duration and p95/p99 latency; tune memory with benchmarks. Keep connections resilient to reuse and initialization snapshots. VPC connectivity and downstream latency should be measured separately. Balance latency gains against provisioned concurrency cost.
+
+**32. How do you transfer payloads between Lambda functions in different AWS accounts?**
+
+For synchronous cross-account calls grant caller role lambda:InvokeFunction on target ARN and target resource policy permission for the authorized principal/account, or assume a scoped role in destination. For asynchronous decoupling use cross-account EventBridge bus, SNS/SQS or S3 with resource policies and KMS permissions. Pass small payloads directly and large payloads via authorized S3 references. Validate schema, correlation IDs, idempotency and retries. Avoid broad account-wide trust and log sensitive payloads only when approved.
+
+**33. How do you diagnose an unreachable EC2 instance after ruling out security groups?**
+
+Check EC2 system/instance status, subnet route table, NACLs, public IP/IGW or VPN/TGW connectivity, DNS and host firewall. Verify SSH daemon or application listener and CPU/memory/disk pressure. Use SSM Session Manager, EC2 serial console where supported, or instance console output for diagnosis. VPC Reachability Analyzer can identify configuration path issues but not application health. Inspect flow logs and return routing. For boot failure snapshot root volume and use controlled recovery.
+
+**34. How do you troubleshoot intermittent external API connectivity from a Lambda payment application while preventing duplicate payments?**
+
+Check Lambda errors, duration, timeout, DNS, NAT gateway metrics, VPC routes, security controls and external API status. Set bounded connect/read timeouts and exponential backoff with jitter. Use a durable payment idempotency key passed to provider, conditional database writes and transaction state machine; on ambiguous timeout query provider status before retrying. Queue retries and route unresolved cases to reconciliation/DLQ. Never blindly retry non-idempotent charges. Monitor duplicate attempts, latency and payment ledger consistency.
+
+**35. Explain a highly available three-tier architecture in AWS. Include security protocols for each tier.**
+
+Use Route 53 and CloudFront/WAF where appropriate, public ALB across AZs with ACM HTTPS, private app ASG/ECS/EKS and private Multi-AZ RDS. Permit client-to-ALB TCP 443, ALB-to-app only on required port with TLS where required, app-to-DB only engine port with TLS. Use security group references, IAM roles, Secrets Manager, KMS, private endpoints and controlled egress. Add autoscaling, backups, CloudWatch alarms and deployment rollback. Test AZ failure and recovery.
+
+**36. Design a two-tier application architecture in AWS.**
+
+A two-tier design can combine web/application logic on private EC2 or containers behind public ALB, with a separate private RDS data tier. Deploy across AZs, use HTTPS, restricted SGs, IAM roles and encrypted storage. Scale application tier horizontally and use Multi-AZ DB plus replicas as needed. Externalize sessions and secrets, monitor health and backups. For a small internal application an internal ALB may suffice; avoid exposing database directly.
+
+**37. How do you design disaster recovery with RTO, RPO, failover and traffic redirection?**
+
+Define business RTO (maximum acceptable recovery time) and RPO (maximum acceptable data loss). Choose backup/restore, pilot light, warm standby or multi-site active-active accordingly. Replicate artifacts, infrastructure definitions, secrets and data to recovery region; use Route 53/Global Accelerator for traffic redirection. Document failover order, primary fencing, data promotion, capacity and validation. Test regularly, measure actual recovery and plan failback. Maintain independent immutable backups for corruption scenarios.
+
+**38. Explain AWS Elastic Disaster Recovery architecture, failover and failback.**
+
+AWS Elastic Disaster Recovery replicates source server block data through an agent to a low-cost staging area in AWS, using replication servers and staging EBS volumes. Configure source connectivity, launch settings, IAM and recovery subnets. Monitor replication lag, run non-disruptive recovery drills and launch recovery instances at chosen recovery points during disaster. Redirect traffic after validation. Failback uses supported reverse replication/failback procedures and requires source readiness and controlled cutover. DRS does not automatically guarantee application-consistent recovery across all servers.
+
+**39. How do you recover application traffic when a region hosting an AWS load balancer fails?**
+
+A regional ALB cannot itself survive complete regional outage. Preprovision another region with independent ALB and application capacity, replicate data and configure Route 53 failover or Global Accelerator endpoints. On outage verify secondary application and data readiness, promote database if needed and redirect traffic. Monitor health and client DNS caching; retain primary fencing to avoid split brain. Test regional failover regularly and automate recovery steps with approval controls.
+
+**40. How do you securely access multiple AWS accounts without access keys?**
+
+Use IAM Identity Center for workforce SSO and permission sets mapped to accounts; use short-lived STS AssumeRole credentials for automation and cross-account access. CI can use OIDC federation with repository/branch-scoped trust conditions. EC2/ECS/EKS workloads use appropriate roles or workload identity. Enforce MFA, least privilege, SCPs and CloudTrail auditing. Example aws sso login --profile prod-readonly followed by aws sts get-caller-identity --profile prod-readonly. Avoid long-lived access keys.
+
+**41. How do you troubleshoot SQS processing slowness?**
+
+Inspect ApproximateAgeOfOldestMessage, visible/not-visible messages, send/receive/delete rates and consumer errors. Check consumer capacity, batch size, long polling, visibility timeout and downstream latency. Scale consumers based on backlog per worker, tune concurrency and use partial batch failure handling where supported. For FIFO check message group distribution and ordering bottlenecks. Configure DLQ/redrive for poison messages and idempotent processing. Do not purge queue to fix slowness.
+
+**42. How do you configure cross-account AWS resource access and network connectivity? Scenario: connect 200 EC2 instances across ten accounts.**
+
+Use Organizations with dedicated networking account and share TGW through AWS RAM; attach each account VPC with nonoverlapping CIDRs, segmented TGW route tables and approved propagation. Configure workload subnet routes, security groups and centralized DNS/inspection as needed. Use IAM cross-account roles and resource policies separately for API access. Inventory 200 instances, test connectivity by segment and monitor flow logs. Avoid full mesh peering complexity and unrestricted east-west traffic.
+
+**43. How do AWS landing zones, Control Tower, guardrails and service control policies work together?**
+
+A landing zone establishes multi-account structure, identity, logging, security and network baselines. Control Tower automates supported landing-zone setup and account enrollment with controls. Preventive controls can use SCPs or other mechanisms; detective controls evaluate compliance, and proactive controls can check supported provisioning requests. SCPs limit maximum available permissions but do not grant access. Organize OUs by environment/risk, centralize audit logs and manage exceptions. Test controls before broad rollout.
+
+**44. How would you design a highly available application for Black Friday traffic?**
+
+Use CloudFront caching, WAF rate controls, multi-AZ ALB and autoscaling application capacity with pre-scaling for known demand. Use queues to absorb asynchronous spikes, cache hot reads, optimize database and connection pools, and provision quotas ahead of event. Load-test realistic traffic and failure modes, implement graceful degradation and circuit breakers. Monitor business and technical metrics with on-call runbooks. Use staged deployments and rollback; protect checkout idempotency and inventory consistency.
+
+**45. How do you connect on-premises infrastructure to AWS for secure file transfers?**
+
+Use Site-to-Site VPN for encrypted connectivity or Direct Connect for predictable private bandwidth, with encryption where required. For file transfers use AWS Transfer Family SFTP, DataSync for managed bulk/incremental transfer, or S3 APIs over secure connectivity. Configure IAM, SSH keys/certificates, bucket policies, KMS and audit logs. Verify integrity, throughput, retry behavior and retention. Use redundant links for critical transfers and avoid exposing unrestricted file servers.
+
+**46. How do you control AWS costs for ML training and inference workloads?**
+
+Select appropriate CPU/GPU/accelerator instance types through benchmarks. Use Spot for checkpointable training, managed training jobs that stop after completion, autoscaling inference endpoints or serverless/asynchronous inference where compatible. Optimize model size, batching and utilization; use commitments for stable demand. Apply S3 lifecycle, budgets, tags and idle endpoint cleanup. Monitor cost per training run/inference and latency/accuracy constraints. Preserve checkpoints and avoid interrupting critical non-resumable jobs.
+
+**47. How do you migrate an on-premises application to AWS?**
+
+Discover dependencies, inventory data and classify migration strategy (rehost, replatform, refactor, etc.). Build landing zone, network connectivity, IAM and security baselines. Use Application Migration Service for supported server rehosting, DMS for databases and DataSync for files. Pilot and test performance, security and recovery. Replicate changes, schedule cutover, validate and retain rollback path. Modernize incrementally after stabilization and decommission source only after approval.
+
+**48. Automate EC2 log delivery to S3 and send a CloudWatch CPU alarm notification.**
+
+Attach an EC2 role permitting required CloudWatch Logs/metrics and S3 operations. Install CloudWatch Agent for application logs and use a supported delivery/export pipeline or Fluent Bit S3 output for archival with buffering and encryption. Create SNS topic/subscription and confirm it, then configure alarm on AWS/EC2 CPUUtilization with InstanceId dimension, threshold and evaluation periods, alarm action SNS ARN. Test log arrival and alarm delivery; configure retention, least privilege and missing-data behavior.
+
+**49. Design availability, scalability and security for a trading application onboarded to AWS.**
+
+Design across AZs with low-latency application paths, resilient load balancing, appropriately sized compute and durable transactional storage. Use private networking, TLS, IAM, KMS, WAF/DDoS protections and audited access. Separate order ingestion from asynchronous processing where latency allows; enforce idempotency, sequence integrity and reconciliation. Monitor p99 latency, throughput, errors and business correctness. Define RTO/RPO and test regional recovery, capacity and failover. Meet applicable financial compliance and data residency requirements; avoid claiming zero latency or zero loss without evidence.
+
+**50. Design a highly available, fault-tolerant AWS system, including ECS on Fargate or EKS.**
+
+Use Route 53, CloudFront/WAF and multi-AZ ALB feeding ECS Fargate services or EKS workloads distributed across AZs. Configure autoscaling, health/readiness checks, deployment rollback, private subnets and scoped workload identities. Use Multi-AZ RDS or suitable DynamoDB design, SQS for decoupling and ElastiCache where justified. Add encrypted backups, Secrets Manager, CloudWatch/Prometheus, alarms and IaC. For regional DR replicate data/artifacts and provision secondary capacity according to RTO/RPO. Test AZ failure, dependency outages and recovery; distinguish high availability from disaster recovery.
+
+> Coverage: 179 of 179 question groups.
