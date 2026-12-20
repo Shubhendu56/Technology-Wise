@@ -977,4 +977,306 @@ buckets = {
 
 Run init, validate and plan. A BucketAlreadyExists error indicates a naming collision; a BucketAlreadyOwnedByYou error may indicate an existing bucket that needs importing rather than creating. S3 encrypts new objects by default with SSE-S3; configure a dedicated encryption resource for customer-managed KMS requirements. Removing a key proposes deletion of that bucket, and changing its name requires replacement. Keep force_destroy disabled unless approved and migrate data before replacing a populated bucket.
 
-> Coverage: 52 of 108 question groups. Remaining questions are pending.
+**38. Write Terraform configuration for EC2 with a custom security group and user data.**
+
+Create a security group in the instance VPC and reference its ID rather than a security group name. Restrict ingress to trusted CIDRs or an ALB security group. Example:
+```hcl
+resource "aws_security_group" "web" {
+  name   = "web"
+  vpc_id = var.vpc_id
+}
+resource "aws_vpc_security_group_ingress_rule" "http" {
+  security_group_id = aws_security_group.web.id
+  cidr_ipv4 = var.trusted_cidr
+  ip_protocol = "tcp"
+  from_port = 80
+  to_port = 80
+}
+resource "aws_vpc_security_group_egress_rule" "out" {
+  security_group_id = aws_security_group.web.id
+  cidr_ipv4 = "0.0.0.0/0"
+  ip_protocol = "-1"
+}
+resource "aws_instance" "web" {
+  ami = var.ami_id
+  instance_type = "t3.micro"
+  subnet_id = var.subnet_id
+  vpc_security_group_ids = [aws_security_group.web.id]
+  user_data = file("bootstrap.sh")
+  user_data_replace_on_change = true
+  metadata_options {
+    http_tokens = "required"
+  }
+}
+```
+Use an AMI-compatible bootstrap script, e.g. Amazon Linux 2023 with dnf install -y nginx and systemctl enable --now nginx. Check cloud-init-output.log if startup fails. Private subnets need a route to package repositories or private mirrors. Do not put secrets in user data.
+
+**39. How do you diagnose Terraform provisioning errors and distinguish validation failures from provider or API failures?**
+
+Run terraform fmt -check, terraform init and terraform validate to identify syntax, schema and initialization errors. Run terraform plan with the intended variables to detect graph and configuration problems. Provider/API errors often contain request IDs, HTTP status codes or service-specific messages: AccessDenied suggests IAM, InvalidSubnetID suggests region/account mismatch, and quota errors require capacity or quota changes. Inspect terraform state list and cloud resources after partial apply; never blindly rerun destructive operations. Enable TF_LOG=DEBUG temporarily, redact logs, and check CloudTrail for AWS API failures.
+
+**40. How do you provision CPU-triggered EC2 scaling and configure new instances to retrieve an image from S3?**
+
+Use an EC2 launch template with an instance profile, bootstrap script and approved AMI; attach it to aws_autoscaling_group across private subnets. Configure aws_autoscaling_policy with policy_type = "TargetTrackingScaling" and predefined_metric_type = "ASGAverageCPUUtilization", target_value = 60. The launch template user_data must be base64 encoded, e.g. base64encode(file("bootstrap.sh")). Bootstrap can run aws s3 cp s3://approved-artifacts/app.tar /tmp/app.tar and verify a trusted checksum before loading an OCI image with docker load -i /tmp/app.tar. Grant s3:GetObject only on the required prefix and kms:Decrypt if needed. Prefer ECR for container images. Use an S3 gateway endpoint or NAT, health checks, warmup and scaling bounds. Verify ASG activity and cloud-init logs.
+
+**41. Write Terraform configuration to provision 50 EC2 instances with configurable region and instance type.**
+
+Use a stable keyed map or count for identical disposable instances:
+```hcl
+variable "region" { type = string }
+variable "instance_type" { type = string }
+variable "ami_id" { type = string }
+variable "subnet_id" { type = string }
+provider "aws" {
+  region = var.region
+}
+resource "aws_instance" "fleet" {
+  count = 50
+  ami = var.ami_id
+  instance_type = var.instance_type
+  subnet_id = var.subnet_id
+  tags = { Name = format("worker-%02d", count.index + 1) }
+}
+```
+Pass values through a reviewed tfvars file. Confirm AMI availability in the selected region, subnet IP capacity, vCPU quotas, costs and security settings. For production use multiple AZs and an ASG when instances should be replaceable automatically. For individually named machines use for_each with stable identifiers.
+
+**42. What is the difference between data and resource blocks?**
+
+A resource block declares an object Terraform manages through create/read/update/delete operations; a data block reads existing information without owning that object's lifecycle. Example: data "aws_ami" "linux" selects an approved AMI, and aws_instance.web uses data.aws_ami.linux.id. Data sources can be deferred until apply when their inputs are unknown at plan time. Removing a data block does not delete the remote object; removing a managed resource normally proposes destruction. Pin AMI IDs or constrain filters to prevent surprise replacements.
+
+**43. What are Terraform workspaces?**
+
+CLI workspaces maintain separate state instances for the same root configuration and backend. Commands: terraform workspace new dev; terraform workspace select dev; terraform workspace list; terraform workspace show. Use terraform.workspace cautiously for naming. Workspaces do not inherently isolate credentials, accounts or access permissions. For production boundaries prefer separate root modules, backend keys/accounts and IAM roles. HCP Terraform workspaces additionally represent independent execution and configuration contexts, not merely CLI state names.
+
+**44. How do you execute Terraform safely through a CI/CD pipeline?**
+
+CI should run fmt -check, init, validate, lint/security checks and plan on reviewed changes. Store a saved plan as a restricted short-lived artifact, approve production changes and run terraform apply tfplan with the same configuration, provider versions and execution identity. Use remote state with locking, workload identity/OIDC, environment-specific roles and serialized runs. Reject unauthorized deletes through policy. Never expose plan contents or secrets in public logs. If the state changes after planning, regenerate and approve a fresh plan. Keep apply restricted to protected branches.
+
+**45. Explain Terraform lifecycle meta-arguments.**
+
+Lifecycle rules alter resource planning: create_before_destroy creates a replacement before deleting the old resource when feasible; prevent_destroy rejects plans that destroy a configured protected resource; ignore_changes excludes selected attributes from update planning; replace_triggered_by forces replacement based on managed-resource changes. Example: lifecycle { prevent_destroy = true } for a critical database. Preconditions and postconditions enforce assumptions and guarantees. Avoid blanket ignore_changes because it hides drift. Removing the entire resource block also removes its prevent_destroy protection; enforce independent policies and backups.
+
+**46. What is the purpose of .terraform.lock.hcl?**
+
+The dependency lock file records selected provider versions and checksums. Commit .terraform.lock.hcl so developers and CI use consistent provider selections. terraform init -upgrade deliberately reevaluates versions within constraints; review the lock diff and plan before promotion. terraform providers lock -platform=linux_amd64 -platform=darwin_arm64 can prepare checksums for supported platforms. The lock file does not lock remote module versions; pin those separately. Never delete the lock file merely to bypass checksum failures.
+
+**47. What Terraform best practices do you follow?**
+
+Use small reusable modules, explicit provider and Terraform version constraints, committed lock files, remote encrypted state with locking, separate environment identities, stable for_each keys and meaningful outputs. Run fmt, validate, lint, security scanning and reviewed plans in CI. Avoid hardcoded secrets and unnecessary provisioners. Apply least privilege, tags, backup policies and deletion controls. Keep state ownership unambiguous and document imports/migrations. Review drift regularly and test module upgrades in lower environments before production.
+
+**48. Compare Terraform and Terragrunt.**
+
+Terraform is the IaC engine that plans and applies provider-managed resources. Terragrunt wraps Terraform or OpenTofu to reduce repeated backend/provider configuration and orchestrate dependencies between independently managed units. A terragrunt.hcl can inherit shared settings and pass module inputs. Terragrunt adds another tool and configuration layer, so weigh complexity against repetition. It does not eliminate state boundaries or dependency risks. Pin compatible versions, review plans per unit and avoid indiscriminate fleet-wide applies.
+
+**49. How do you safely destroy only a specific load balancer managed by Terraform?**
+
+Identify the exact address with terraform state list, inspect dependencies, and prefer removing the load balancer and associated configuration in a reviewed change. Plan and inspect listener, target group, DNS and application impacts. For exceptional targeted removal use terraform plan -destroy -target='aws_lb.web' -out=lb-destroy.tfplan, review every action, then terraform apply lb-destroy.tfplan. Targeting can include dependencies and is not a guarantee that only one object is affected. Remove or adjust configuration afterward to prevent recreation and run a full plan. Drain traffic first.
+
+**50. What happens when terraform apply runs without a preceding explicit plan after a console change? Consider manually resizing EC2 from t3.medium to t3.large and committing matching configuration before the next pipeline run.**
+
+terraform apply without a saved plan generates a fresh plan, normally refreshing managed objects, and requests approval unless auto-approval is configured. If EC2 was manually changed from t3.medium to t3.large and committed configuration also says t3.large, refreshed live state and desired configuration should agree for that attribute; no resize is normally proposed. Other drift may still produce changes. If configuration remains t3.medium, Terraform may propose reverting the resize. Inspect a full plan; do not assume matching one field guarantees a no-op. CI should use a reviewed saved plan.
+
+**51. Compare Terraform and Ansible and explain how they complement each other.**
+
+Terraform primarily provisions infrastructure declaratively through provider APIs and maintains state. Ansible primarily configures operating systems and applications through tasks, inventories and modules, usually over SSH or WinRM. Example: Terraform creates EC2, VPC and security groups; Ansible installs packages and deploys configuration using dynamic AWS inventory. Prefer immutable images or cloud-init for simple bootstrapping, and Ansible for ongoing configuration where appropriate. Avoid managing the same property in both tools. Both support idempotent workflows but their state and execution models differ.
+
+**52. How do you configure a null_resource to rerun on every apply, and what are the tradeoffs?**
+
+A null_resource can use triggers = { always = timestamp() } to force replacement on each apply, causing creation-time provisioners to rerun. Modern Terraform can use terraform_data with triggers_replace = timestamp(). This produces perpetual changes and can cause non-idempotent side effects, failed provisioners and noisy plans. Prefer a separate CI job or a deterministic trigger such as filesha256("script.sh") when execution should occur only on content change. Do not use provisioners for secret handling or critical orchestration without robust failure recovery.
+
+**53. How do you prevent deployment to one environment while allowing Terraform changes in another?**
+
+Separate environments into independent root configurations, remote state keys and cloud roles. Configure CI environment approvals and branch protections so a development pipeline cannot assume production credentials. Use policy checks for account, region and allowed resource actions. In HCP Terraform use workspace permissions and separate variable sets. Avoid relying solely on terraform.workspace or a boolean flag for security. Verify identity using aws sts get-caller-identity before planning and applying. To freeze production, disable its apply permission or pipeline while retaining read-only plan capability.
+
+**54. What does terraform taint do and how does the modern -replace option differ?**
+
+terraform taint marks a managed object for replacement on the next plan; it is deprecated in favor of explicit replacement planning. Use terraform plan -replace='aws_instance.web' -out=replace.tfplan and terraform apply replace.tfplan after review. Unlike taint, -replace does not first persist a tainted marker in shared state and makes the intent visible in the reviewed plan. Replacement can cause downtime and data loss; inspect dependencies and backups. Use terraform untaint only to clear an existing taint when the object is verified healthy.
+
+**55. How do you enable Terraform debug logging?**
+
+Set TF_LOG=DEBUG or TRACE for temporary troubleshooting and optionally TF_LOG_PATH=terraform-debug.log. Example: TF_LOG=DEBUG TF_LOG_PATH=./debug.log terraform plan. TF_LOG_CORE and TF_LOG_PROVIDER can narrow logging where supported. Logs may include credentials, request bodies and sensitive values, so restrict permissions, redact before sharing and delete securely when no longer needed. Disable logging afterward with unset TF_LOG TF_LOG_PATH. Use provider request IDs to correlate cloud audit events.
+
+**56. What is Terraform Cloud (HCP Terraform) and how does it support team workflows?**
+
+HCP Terraform provides managed remote state, workspace-based execution, VCS integration, run history, access controls and variable management. Teams can run speculative PR plans, require approvals and serialize changes. Depending on features and plan, policy checks, agents and dynamic cloud credentials are available. Configure separate workspaces per environment and scoped identities. Remote execution needs connectivity to providers and private resources, potentially through agents. Treat state and plan access as sensitive and verify workspace mappings before migrating.
+
+**57. How do you diagnose a terraform apply that takes unusually long?**
+
+Inspect the last resource operation and provider messages; Terraform may be polling an asynchronous API such as RDS creation or EKS node readiness. Check cloud service events, quotas, networking, IAM and dependency health. Distinguish waiting for a state lock from a resource timeout. Use TF_LOG selectively and provider-supported timeouts only after understanding the cause. Avoid interrupting a healthy apply; if interrupted, inspect state and remote objects before retrying. Tune parallelism cautiously because higher concurrency can trigger throttling.
+
+**58. With multiple regional AWS provider configurations, how do you determine which region an EC2 resource uses?**
+
+A resource uses the default provider configuration unless its provider meta-argument selects an alias. Example:
+```hcl
+provider "aws" {
+  region = "ap-south-1"
+}
+provider "aws" {
+  alias = "west"
+  region = "us-west-2"
+}
+resource "aws_instance" "west" {
+  provider = aws.west
+  ami = var.west_ami
+  instance_type = "t3.micro"
+}
+```
+Child modules receive provider mappings via the providers argument and declare configuration_aliases when needed. Inspect terraform providers, configuration and state provider references. AMIs and subnets must belong to the selected region.
+
+**59. How do you use Terraform to provision Kubernetes cluster nodes?**
+
+For EKS use aws_eks_cluster and aws_eks_node_group with cluster and node IAM roles, private subnets, security groups and suitable instance types. Configure scaling_config with min_size, desired_size and max_size, and optionally a launch template. Ensure node role permissions, API endpoint connectivity, DNS and access to ECR/S3. Use managed add-ons and workload identities. Verify aws eks update-kubeconfig --name CLUSTER --region REGION followed by kubectl get nodes. For self-managed nodes, use an ASG and compatible bootstrap configuration; managed node groups simplify lifecycle operations.
+
+**60. What belongs in the Terraform provider configuration and main.tf when provisioning cluster nodes?**
+
+Place required_providers and required_version in a terraform block, configure AWS region and optional aliases in provider configuration, and use environment-provided credentials. main.tf typically declares or calls modules for VPC/subnets, IAM, EKS control plane and node groups. Separate variables, outputs and backend configuration for clarity. Kubernetes and Helm providers need a reachable API and valid authentication; often use a separate root/state for cluster add-ons after cluster creation. Do not hardcode access keys. Run init, validate and plan before applying.
+
+**61. List commonly used Terraform CLI commands and explain each.**
+
+Common commands: terraform init initializes backend/modules/providers; fmt formats HCL; validate checks configuration; plan previews changes; apply executes a plan; destroy plans and applies deletion; show displays state or saved plan; output reads outputs; state list/show inspect managed addresses; import associates existing objects; providers lists dependencies; workspace selects state contexts; console evaluates expressions; graph emits dependency graph; version reports CLI version. Use plan -out and apply the reviewed plan in CI. Use state mutation and force-unlock only under controlled recovery procedures.
+
+**62. Which Terraform resources and components are needed to provision a three-tier architecture?**
+
+A three-tier AWS design commonly includes VPC, public/private subnets across AZs, route tables, IGW, NAT or VPC endpoints, ALB and listeners, application ASG or ECS/EKS, and private RDS with subnet group. Security groups allow ALB-to-app and app-to-database traffic only on required ports. Add IAM, KMS, Secrets Manager, Route 53, ACM, CloudWatch and backups. Use modules and explicit outputs for dependencies. Plan HA and cost tradeoffs; test health checks and failover before production traffic.
+
+**63. Where can Terraform execution logs be stored besides S3? Distinguish logs from state (source says logs).**
+
+Execution logs can reside in CI job logs/artifacts, HCP Terraform run logs, CloudWatch Logs, Azure Monitor/Log Analytics, Elasticsearch/OpenSearch or another approved centralized logging platform. Terraform state is different: it maps resource addresses to remote objects and stores attributes, potentially secrets. Use a supported remote backend such as S3, Azure Blob or HCP Terraform for state, with locking and encryption. Do not treat log storage as a state backend. Restrict retention and access to both logs and plan artifacts.
+
+**64. Describe a virtual machine you provisioned using Terraform.**
+
+A practice example is an Amazon Linux EC2 instance provisioned with Terraform using an approved AMI, private subnet, security group, encrypted EBS, IAM instance profile and IMDSv2. Bootstrap a web server with user data and expose it through an ALB or access via Systems Manager. Run init, validate, plan and apply; verify instance status, SSM connectivity and application health. Describe actual experience honestly in interviews: distinguish a lab from production and report only measured outcomes. Clean up lab resources after verification.
+
+**65. Where does your organization execute Terraform code: locally, on a dedicated server or in CI?**
+
+A recommended production model is CI or HCP Terraform remote execution with short-lived workload identity, remote locked state, reviewed plans and controlled apply permissions. Local execution is useful for development validation and sandbox plans but should not bypass production approvals. A dedicated runner can provide private network connectivity and consistent tools. In an interview explain your actual organization's setup, not an invented one; describe how credentials, state, approvals, logs and concurrency are handled.
+
+### Advanced
+
+**1. How do you recover a corrupted remote state file? Include deleted remote state and preventive controls.**
+
+Stop concurrent applies and preserve the current state and backend metadata. Retrieve a known-good version from S3 versioning, Azure Blob versions or HCP Terraform state history. Compare lineage, serial, resource addresses and real infrastructure; restore through the backend's supported recovery mechanism or carefully reviewed terraform state push. Do not force-push blindly. Run a refresh-only plan and then a normal plan to identify drift before applying. If no backup exists, reconstruct through imports. Enable versioning, encryption, restricted delete permissions, locking and tested recovery procedures.
+
+**2. Why might Terraform state not appear in the configured Azure Storage backend?**
+
+Check terraform init output and the azurerm backend's storage_account_name, container_name, key, subscription and tenant. Confirm the selected workspace and actual blob path; verify Azure identity has appropriate Storage Blob Data Contributor permissions and network access. Backend configuration is separate from the azurerm provider. A plan alone may not create the expected state blob if nothing has been applied. Use terraform state pull to inspect the active backend securely. If changing backend settings, use init -reconfigure or -migrate-state according to whether state should move; back up before migration.
+
+**3. How do you protect secrets in Terraform configuration, plans and state?**
+
+Mark variables and outputs sensitive to redact ordinary CLI output, but understand sensitive values can still exist in plans and state. Use workload identity and secret managers rather than hardcoded credentials. Where supported use ephemeral variables/resources and write-only arguments to avoid persistence of eligible secrets. Encrypt remote state, restrict access and protect saved plans and logs. Avoid committing tfvars containing secrets. Rotate exposed credentials and inspect historical state versions if leakage occurs. Secret-manager data sources can still persist retrieved values in state.
+
+**4. How do you secure Terraform state and isolate environments?**
+
+Use separate backend keys or accounts/projects for each environment, encryption with controlled KMS keys, versioning and least-privilege access. For S3 use supported native lockfile locking with use_lockfile = true on compatible Terraform versions; protect state and lock object permissions appropriately. Restrict production apply identities and audit state access. Azure Blob supports lease-based locking. Do not share production state with development users; expose only necessary outputs through a controlled interface. Test restoration and never store state in Git.
+
+**5. How do you reconstruct deleted Terraform state when no remote backend or backup exists?**
+
+Freeze changes and inventory live resources using provider APIs, tags, account and region. Reconstruct matching HCL and stable resource addresses, configure a secure backend, then import each object with import blocks or terraform import ADDRESS ID. Example: terraform import aws_instance.web i-0123456789abcdef0. Import does not automatically guarantee configuration matches reality. Review plans, correct configuration and repeat until no unintended creates, deletes or replacements remain. Include dependent resources and document unmanaged objects. Back up the reconstructed state and require approval before the first apply.
+
+**6. What happens if an instance is manually deleted when local and remote Terraform state copies exist, and how do you reconcile safely?**
+
+Identify the authoritative backend; local state copies may be stale backups and must not be applied independently. If an instance is manually deleted, a normal refreshed plan against authoritative state generally proposes recreation if its configuration remains. If deletion was intentional, remove configuration or adjust desired state after review. Use terraform plan -refresh-only to inspect drift and apply that plan only if recording observed state is intended. Do not merge state JSON manually or overwrite remote state with an older local copy. Verify dependencies and prevent duplicate infrastructure.
+
+**7. How do you configure S3 lifecycle retention for Terraform state versions without expiring active state?**
+
+Enable S3 versioning and use noncurrent_version_expiration to retain historical versions for a defined period while leaving current state untouched. Example:
+```hcl
+resource "aws_s3_bucket_lifecycle_configuration" "state" {
+  bucket = aws_s3_bucket.state.id
+  rule {
+    id = "retain-old-state"
+    status = "Enabled"
+    filter { prefix = "env/" }
+    noncurrent_version_expiration {
+      noncurrent_days = 365
+    }
+  }
+}
+```
+Do not configure current-object expiration on active state prefixes. Consider retention obligations, Object Lock compatibility, recovery testing and separate lockfile handling. Review existing lifecycle rules before replacing them.
+
+**8. How do you restructure a growing Terraform codebase to improve maintainability and performance? How do you refactor a Terraform monorepo with hundreds of state files into modules without downtime?**
+
+Inventory state ownership and dependency boundaries; group resources by lifecycle, environment and team. Extract reusable modules incrementally. For address changes within a state use moved blocks, e.g. moved { from = aws_vpc.main to = module.network.aws_vpc.main } expressed as separate HCL lines. For cross-state migration freeze applies, back up both states, use supported remove/import workflows or carefully controlled state moves, and verify each destination plan. Never let two states manage the same object. Test one low-risk unit first, preserve outputs and use staged PRs. Split oversized states to reduce blast radius and refresh cost.
+
+**9. What happens to Terraform state when resource creation or provisioning fails partway through an apply?**
+
+Terraform generally records successful resource operations in state even when a later operation fails. It does not automatically roll back the entire apply. A failed creation may leave an object partially created or absent from state, depending on provider behavior. Inspect error messages, terraform state list/show and actual cloud resources. Import orphaned objects when appropriate or clean them up through approved procedures. Fix the cause and generate a fresh plan before retrying. Provisioner failures may mark a resource for replacement; review carefully to avoid data loss.
+
+**10. Explain Terraform dependency graph building.**
+
+Terraform constructs a directed dependency graph from resource references, provider relationships and explicit depends_on declarations. Independent nodes can execute concurrently; dependent nodes wait for prerequisites. For replacement, create and destroy operations may become separate graph nodes. Use terraform graph and inspect references to diagnose ordering. Prefer implicit references such as subnet_id = aws_subnet.app.id; use depends_on only for hidden behavioral dependencies. Cycles prevent planning because no valid ordering exists. Excessive explicit dependencies can reduce parallelism and defer data reads.
+
+**11. How do you organize shared Terraform modules and separate dev, QA and production environments?**
+
+Maintain versioned reusable modules in a modules directory or registry, and separate root configurations for dev, QA and prod. Each root supplies environment-specific inputs, backend and provider identity. Pin module versions, promote tested versions through PRs and maintain separate state/locking. Share only required outputs through approved interfaces. Use CI matrices for validation but separate apply approvals. Avoid copying full resource implementations between environments; avoid one giant state spanning unrelated lifecycle boundaries.
+
+**12. What happens when the middle element of a list used with count is removed, and how can for_each prevent unwanted replacement?**
+
+count addresses instances by numeric index. Removing a middle list element shifts subsequent indices, potentially updating or replacing unrelated resources. for_each uses stable keys, e.g. for_each = { api = "t3.small", worker = "t3.medium" }, so removing api affects only that key. Migrate existing count addresses using explicit moved blocks for each index-to-key mapping, or reviewed state moves. Inspect plan for zero unintended replacements before applying. Do not use mutable display names as keys when identity must remain stable.
+
+**13. How do circular dependencies arise in Terraform dependency graphs and how do you resolve them?**
+
+A cycle occurs when A depends on B and B depends on A, directly or indirectly. Example: two security groups whose inline rules reference each other. Create groups independently and define separate aws_vpc_security_group_ingress_rule resources referencing their IDs. Remove unnecessary depends_on and split bootstrap from dependent configuration where appropriate. Inspect terraform graph and cycle diagnostics. For cluster/provider bootstrap, separate infrastructure and in-cluster configuration into distinct stages or states. Never attempt to solve a logical cycle merely by increasing parallelism.
+
+**14. How do you isolate resource ownership when multiple Terraform teams deploy into one AWS account?**
+
+Assign clear ownership by resource domain, team and environment. Use separate states and scoped IAM roles, naming/tagging standards and protected pipelines. A shared networking team can publish subnet IDs through controlled outputs or parameter store; application teams consume them without managing the VPC. Prevent duplicate ownership using inventory and policy checks. State locking only coordinates writers to the same state, not different states managing the same cloud object. Use account separation where stronger isolation is required.
+
+**15. How do you evaluate a module change that proposes resource replacement and determine whether an in-place update is possible?**
+
+Inspect the saved plan or terraform show -json tfplan for replacement actions and replace_paths. Identify whether the provider marks an attribute immutable, whether a resource address changed, or whether replace_triggered_by or explicit -replace caused it. Review provider documentation and changelog. If only the address changed, use a moved block. If an immutable cloud property changed, an in-place update may be impossible; use a migration or blue-green strategy. Test the module upgrade in nonproduction and obtain approval for destructive actions.
+
+**16. How do you remove resources from Terraform management without destroying them? How do you retain a provisioned resource when removing its configuration from Terraform?**
+
+Use a removed block with lifecycle { destroy = false } on compatible Terraform versions to declaratively stop managing a resource without deleting it. Alternatively back up state and run terraform state rm 'aws_instance.web', then remove its configuration in a coordinated change. If configuration remains, a later plan may propose creating another object. Verify the remote resource still exists and the full plan has no unintended actions. Transfer ownership explicitly and import into the destination state if needed; never allow overlapping management.
+
+**17. How do you onboard a large manually provisioned production infrastructure into Terraform without unintended changes?**
+
+Inventory resources and dependencies, establish ownership and freeze uncontrolled changes. Write matching configuration, use import blocks or terraform import for existing IDs, and use generated configuration only as a starting point. Import in small dependency-aware batches and compare plans to live settings. Resolve defaults, tags, encryption and provider schema differences before applying. Require a no-op or explicitly approved plan for each batch. Use remote locked state, backups and audit logs. Do not run a bulk apply merely because import succeeded.
+
+**18. How do you provision infrastructure for ML model deployment using Terraform?**
+
+Provision networking, IAM, encrypted artifact storage and model-serving infrastructure such as SageMaker endpoints or EKS GPU node groups. For SageMaker define model, endpoint configuration and endpoint with approved image and model artifact URI, execution role and appropriate instance type. Separate model release lifecycle from shared infrastructure. Configure private connectivity, KMS, autoscaling, monitoring and cost controls. Use CI to validate model artifacts and promote immutable versions. Test inference latency, health and rollback before shifting production traffic.
+
+**19. How do you minimize downtime during Terraform resource replacement?**
+
+Use create_before_destroy when both old and new resources can coexist, ensuring unique names and sufficient quotas. For services behind a load balancer, provision replacement capacity, validate health, shift traffic gradually and drain old instances. For databases use replication, snapshots and tested migration procedures; Terraform lifecycle alone cannot guarantee zero downtime. Inspect replacement dependencies and plan ordering. Use maintenance windows for unavoidable interruptions and preserve rollback capacity until validation succeeds.
+
+**20. How do you implement policy-as-code using Sentinel or OPA?**
+
+Generate a plan with terraform plan -out=tfplan and export JSON using terraform show -json tfplan. Evaluate policies with OPA/Conftest or HCP Terraform Sentinel where available. Policies can reject public storage, unrestricted ingress, unencrypted databases or unauthorized deletes. Evaluate planned changes, including unknown values, and fail closed for critical controls. Store policies in version control, test positive and negative cases, and define time-limited audited exceptions. Protect plan JSON because it can contain sensitive values. Enforce checks before apply, not just as advisory reports.
+
+**21. How do you prevent accidental or unauthorized Terraform destruction?**
+
+Combine lifecycle prevent_destroy for critical configured resources with cloud-native deletion protection, IAM/SCP restrictions, policy checks on delete/replace actions, protected branches and mandatory approvals. Keep production state and credentials isolated. Enable backups and versioning, and require a reviewed saved plan. prevent_destroy is not sufficient if the resource block is removed. Restrict break-glass permissions and audit their use. Test recovery regularly; avoid granting routine CI broad delete permissions where unnecessary.
+
+**22. How do you promote an RDS read replica to a primary instance using Terraform? Explain the parameter or code change needed for promotion.**
+
+For an RDS DB instance read replica managed by aws_db_instance, removing replicate_source_db from configuration can trigger promotion in supported AWS provider versions. Verify the exact provider behavior and plan; do not proceed if it proposes replacement. Before promotion stop or coordinate writes, confirm replication lag and backups, and plan endpoint/DNS changes. Promotion breaks replication and is not a simple reversible toggle. Alternatively perform an approved AWS promote-read-replica operation, then reconcile Terraform configuration and state. Aurora cluster promotion uses different APIs and resources. Validate application connectivity and data consistency.
+
+**23. How do you recover from unexpected changes after terraform apply? Explain rollback after problematic changes.**
+
+Stop further deployments and assess actual changes using the applied plan, state, cloud audit logs and service metrics. Revert the problematic configuration commit, then generate a new plan; Terraform has no universal rollback command. Reverting configuration may require replacement or may not restore deleted data. Recover databases or storage from backups as necessary and use blue-green traffic rollback where available. Do not restore old state alone to undo infrastructure changes; it changes Terraform's records, not cloud resources. Validate recovery and document RCA.
+
+**24. Design blue-green deployment and rollback on Azure using Terraform and pipelines.**
+
+On Azure App Service, provision production and staging slots with azurerm_linux_web_app and azurerm_linux_web_app_slot, configure slot-specific secrets and settings, and deploy the new artifact to staging through CI. Run smoke tests and use an approved slot swap to promote. Roll back by swapping back if compatible. For broader infrastructure changes use separate blue/green deployments behind Azure Front Door or Application Gateway and shift traffic gradually. Keep Terraform responsible for infrastructure and avoid conflicting pipeline changes to Terraform-owned properties. Database migrations must remain backward compatible.
+
+**25. How do you optimize a Terraform pipeline that takes more than 25 minutes?**
+
+Measure time spent in init, provider downloads, refresh, policy checks, approval and apply. Cache providers using TF_PLUGIN_CACHE_DIR with appropriate concurrency controls, pin modules and use efficient runners. Split unrelated resources into independent states and parallelize independent plans. Investigate slow API calls, throttling and oversized graphs; tune -parallelism only with evidence. Avoid routinely disabling refresh or using -target to accelerate production plans because both can hide drift or incomplete changes. Reuse reviewed saved plans and optimize CI path filters. Track duration and failure rates after each change.
+
+**26. How do you change an S3 bucket name managed by Terraform without losing its contents?**
+
+S3 bucket names cannot be renamed in place. Create a new bucket with equivalent encryption, versioning, access policies, lifecycle and logging; copy data using approved tools such as aws s3 sync for current objects, or replication/migration tooling for historical versions and metadata. Verify checksums, counts, permissions and application behavior. Switch consumers and DNS/configuration, handle writes during cutover, and retain the old bucket until rollback and retention requirements are satisfied. Keep force_destroy disabled. Review Terraform plans to avoid deleting the original bucket prematurely.
+
+**27. Why might Terraform apply attempt to recreate all existing resources and how do you recover safely?**
+
+Stop the apply if the plan proposes widespread unexpected creation. Check backend initialization, state key/workspace, cloud account/region, state lineage and resource addresses. Common causes include empty or wrong state, lost state, renamed modules or provider changes. Restore authoritative state from a verified backup or import existing resources; use moved blocks for refactoring. Run terraform state list and a full plan to confirm ownership. Never apply a recreate-all plan to production as a recovery shortcut. Protect backend access and enforce destructive-change policy.
+
+**28. How do you manage cross-region deployments with Terraform in a multicloud environment?**
+
+Use separate provider configurations and aliases per region/cloud, passing explicit provider mappings to modules. Separate state by environment, region and lifecycle where appropriate. For example, configure AWS ap-south-1 and us-west-2 aliases and an Azure provider with its own identity; use region-specific AMIs, subnets and quotas. Share required outputs through controlled interfaces, not broad state access. Design DNS failover, replication, network connectivity, encryption and data residency explicitly. Deploy in staged waves, test failover and avoid a single giant cross-cloud apply.
+
+> Coverage: 108 of 108 question groups.
