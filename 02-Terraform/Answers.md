@@ -874,4 +874,107 @@ resource "azurerm_resource_group" "app" {
 
 Declare both input variables as strings and supply values through approved environment-specific configuration. Run init to install both plugins, then plan and apply. Terraform can pass outputs between providers, but it does not automatically configure cross-cloud network connectivity or identity federation. A failed Azure operation does not roll back a successful AWS operation; inspect state and replan after fixing the failure. For production, separate states by cloud, environment and ownership where independent lifecycles reduce blast radius; use explicit output contracts to integrate them. Pin tested provider versions and commit the dependency lock file.
 
-> Coverage: 49 of 108 question groups. Remaining questions are pending.
+
+**35. How do you add a second EC2 instance without replacing the first?**
+
+The safest approach for an existing standalone resource is to leave its address and arguments unchanged and declare a second resource. Terraform tracks identity by resource address in state, not by the Name tag.
+
+```hcl
+resource "aws_instance" "second" {
+  ami           = var.ami_id
+  instance_type = var.instance_type
+  subnet_id     = var.subnet_id
+  tags = { Name = "app-02" }
+}
+```
+
+Declare the referenced variables or reuse existing inputs. Run `terraform plan -out=add.tfplan` and verify that only the new instance and any intentionally associated resources are added; the existing instance must not show replacement or destruction. Apply the saved plan with `terraform apply add.tfplan`. For an existing count-based resource, increasing count from one to two normally adds index [1] while preserving [0], provided other arguments remain unchanged. For a standalone resource being refactored into a map-based resource, explicitly preserve its address mapping:
+
+```hcl
+moved {
+  from = aws_instance.app
+  to   = aws_instance.app["app-01"]
+}
+resource "aws_instance" "app" {
+  for_each      = toset(["app-01", "app-02"])
+  ami           = var.ami_id
+  instance_type = var.instance_type
+  subnet_id     = var.subnet_id
+  tags = { Name = each.key }
+}
+```
+
+Match the original instance configuration exactly, including networking, tags and storage, if no modifications are intended. Inspect `terraform state list` and the plan before applying. A moved block changes Terraform's address mapping, not the actual EC2 instance; it cannot prevent replacement caused by changing immutable attributes.
+
+**36. Write Terraform configuration for an EventBridge rule and target.**
+
+An EventBridge rule matches events or runs on a schedule and routes them to a target. The following scheduled rule invokes an existing Lambda function identified by its ARN and name.
+
+```hcl
+resource "aws_cloudwatch_event_rule" "hourly" {
+  name                = "hourly-job"
+  schedule_expression = "rate(1 hour)"
+}
+resource "aws_cloudwatch_event_target" "lambda" {
+  rule      = aws_cloudwatch_event_rule.hourly.name
+  target_id = "hourly-lambda"
+  arn       = var.lambda_arn
+  input     = jsonencode({ action = "process" })
+  depends_on = [aws_lambda_permission.events]
+}
+resource "aws_lambda_permission" "events" {
+  statement_id  = "AllowHourlyEventBridge"
+  action        = "lambda:InvokeFunction"
+  function_name = var.lambda_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.hourly.arn
+}
+```
+
+Declare both variables as strings; the ARN and name must identify the same function. For event-driven processing use an event_pattern instead of schedule_expression, for example jsonencode({ source = ["aws.ec2"], detail-type = ["EC2 Instance State-change Notification"] }) with the appropriate HCL key quoting. Lambda uses a resource-based permission; other target types may require a dedicated IAM role. Verify with `aws events list-targets-by-rule --rule hourly-job`, inspect Lambda CloudWatch logs and EventBridge FailedInvocations metrics. Configure retry_policy and an SQS dead-letter queue with the necessary queue policy for production. Make the handler idempotent because duplicate delivery is possible. For new scheduling-only workloads, consider EventBridge Scheduler, which supports time zones and flexible delivery windows.
+
+**37. Write Terraform configuration to create multiple S3 buckets.**
+
+Use for_each with stable logical keys so adding or removing a bucket does not shift the identity of unrelated buckets.
+
+```hcl
+variable "buckets" {
+  type = map(string)
+}
+resource "aws_s3_bucket" "this" {
+  for_each = var.buckets
+  bucket   = each.value
+  tags     = { Purpose = each.key }
+}
+resource "aws_s3_bucket_public_access_block" "this" {
+  for_each                = aws_s3_bucket.this
+  bucket                  = each.value.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+resource "aws_s3_bucket_versioning" "this" {
+  for_each = aws_s3_bucket.this
+  bucket   = each.value.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+output "bucket_arns" {
+  value = { for k, b in aws_s3_bucket.this : k => b.arn }
+}
+```
+
+Example terraform.tfvars (replace names with globally unique names in the AWS partition):
+
+```hcl
+buckets = {
+  logs      = "example-unique-logs-123456"
+  artifacts = "example-unique-artifacts-123456"
+}
+```
+
+Run init, validate and plan. A BucketAlreadyExists error indicates a naming collision; a BucketAlreadyOwnedByYou error may indicate an existing bucket that needs importing rather than creating. S3 encrypts new objects by default with SSE-S3; configure a dedicated encryption resource for customer-managed KMS requirements. Removing a key proposes deletion of that bucket, and changing its name requires replacement. Keep force_destroy disabled unless approved and migrate data before replacing a populated bucket.
+
+> Coverage: 52 of 108 question groups. Remaining questions are pending.
