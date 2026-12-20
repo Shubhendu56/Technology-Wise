@@ -328,4 +328,121 @@ output "verified_ami" {
 
 A plan fails if no accessible matching image exists. For an image owned by the current account use owners = ["self"]. Cross-account images must be shared with the execution account; encrypted snapshots may need KMS grants. Confirm with aws ec2 describe-images --image-ids AMI_ID --region REGION and aws sts get-caller-identity. Verify architecture compatibility with the selected instance type before deployment.
 
-> Coverage: 34 of 108 question groups. Remaining questions are pending.
+
+**20. How do you use dynamic blocks in an Azure resource configuration?**
+
+Dynamic blocks generate repeated nested blocks, not top-level resources or lifecycle meta-arguments. For example, generate Azure NSG inbound rules from a typed map:
+
+```hcl
+variable "rules" {
+  type = map(object({
+    priority = number
+    port     = string
+    source   = string
+  }))
+}
+resource "azurerm_network_security_group" "app" {
+  name                = "app-nsg"
+  location            = var.location
+  resource_group_name = var.resource_group_name
+  dynamic "security_rule" {
+    for_each = var.rules
+    content {
+      name                       = security_rule.key
+      priority                   = security_rule.value.priority
+      direction                  = "Inbound"
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_range     = security_rule.value.port
+      source_address_prefix      = security_rule.value.source
+      destination_address_prefix = "*"
+    }
+  }
+}
+```
+
+Supply rules such as https = { priority = 100, port = "443", source = "10.0.0.0/8" }. Associate the NSG with the intended subnet or NIC separately. Do not mix inline rules with standalone azurerm_network_security_rule resources for the same NSG. Check unique priorities, valid CIDRs and the plan before applying.
+
+**21. How do you pass a subnet ID output from a VNet module to a VM module?**
+
+Expose the subnet resource ID from the network child module and consume it through a root module reference. In modules/vnet/outputs.tf:
+
+```hcl
+output "app_subnet_id" {
+  value = azurerm_subnet.app.id
+}
+```
+
+In the root module:
+
+```hcl
+module "network" {
+  source = "./modules/vnet"
+}
+module "vm" {
+  source    = "./modules/vm"
+  subnet_id = module.network.app_subnet_id
+}
+```
+
+In modules/vm, declare variable "subnet_id" { type = string } and set subnet_id = var.subnet_id inside the NIC's ip_configuration block. Attach that NIC ID to the VM's network_interface_ids. Other required inputs such as location, resource group and credentials must be supplied. The reference establishes an implicit dependency, so no explicit depends_on is needed. For separate states, publish the ID through a controlled interface or query the subnet data source; avoid granting broad state access just to retrieve one ID.
+
+**22. How do you define and use a map of objects?**
+
+A map of objects models named instances with a consistent schema and stable keys. Example:
+
+```hcl
+variable "servers" {
+  type = map(object({
+    ami           = string
+    instance_type = string
+    disk_gb       = optional(number, 20)
+  }))
+}
+resource "aws_instance" "server" {
+  for_each      = var.servers
+  ami           = each.value.ami
+  instance_type = each.value.instance_type
+  root_block_device {
+    volume_size = each.value.disk_gb
+    encrypted   = true
+  }
+  tags = { Name = each.key }
+}
+```
+
+In tfvars set servers = { web = { ami = "ami-REPLACE", instance_type = "t3.micro" } } using a real regional AMI. Adding another key creates a new instance without shifting existing addresses. Renaming a key changes its address; use a moved block if the same infrastructure should be retained. Validate input constraints and avoid unknown or sensitive for_each keys.
+
+**23. How do you upgrade a versioned Terraform module safely?**
+
+Pin registry module versions or immutable Git refs. Read release notes and migration guides, check provider and Terraform compatibility, and test in a nonproduction environment. Change the module version in a reviewed branch, run terraform init -upgrade (which can also update providers within their constraints), inspect .terraform.lock.hcl changes, then run terraform validate and terraform plan -out=upgrade.tfplan. Review replacements, changed defaults, outputs and permissions. Use documented moved blocks or state migrations for address changes, with state backups and exclusive execution. Apply the reviewed plan, run smoke tests and promote the same version to production. Reverting a module version does not automatically undo irreversible infrastructure changes; plan the recovery separately. The provider lock file does not lock remote module versions, so explicit module pins matter.
+
+**24. How do you provision EC2 instances in multiple regions? Write a multi-region EC2 Terraform configuration.**
+
+Configure one provider per region and bind each resource or module explicitly:
+
+```hcl
+provider "aws" {
+  region = "ap-south-1"
+}
+provider "aws" {
+  alias  = "west"
+  region = "us-west-2"
+}
+resource "aws_instance" "india" {
+  ami           = var.india_ami
+  instance_type = "t3.micro"
+  subnet_id     = var.india_subnet
+}
+resource "aws_instance" "west" {
+  provider      = aws.west
+  ami           = var.west_ami
+  instance_type = "t3.micro"
+  subnet_id     = var.west_subnet
+}
+```
+
+AMI and subnet IDs must belong to their respective regions. For a child module use providers = { aws = aws.west } to map its default provider. Provider aliases are static references, not dynamically selected strings in for_each. For many regions consider separate root configurations and state files to limit blast radius. Verify account and region with AWS CLI and inspect the plan before applying.
+
+> Coverage: 39 of 108 question groups. Remaining questions are pending.
