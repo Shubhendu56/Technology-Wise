@@ -160,4 +160,364 @@ Peering connects pairs of nonoverlapping VPCs directly and is nontransitive. TGW
 
 An A record maps a hostname to an IPv4 address. A CNAME maps a hostname to another DNS name, which is resolved subsequently; it cannot coexist with other records at the same name and is not normally allowed at the zone apex. Route 53 alias records can point apex or subdomain names to supported AWS resources such as ALBs. Use dig A app.example.com and dig CNAME app.example.com to inspect resolution. AAAA records represent IPv6.
 
-> Coverage: 39 of 179 question groups. Remaining questions pending.
+**21. Compare VPC endpoints, internet gateways, transit gateways and virtual private gateways.**
+
+An endpoint privately connects a VPC to a supported service: gateway endpoints route S3/DynamoDB traffic, while interface endpoints use PrivateLink ENIs. An internet gateway enables internet routing for publicly addressed resources. Transit Gateway connects multiple networks through a regional routing hub. A virtual private gateway terminates VPN or private Direct Connect connectivity for a VPC. Configure route tables, endpoint policies and security groups according to the selected mechanism.
+
+**22. How many NAT gateways are needed for two public and two private subnets, considering availability and cost?**
+
+For two AZs, deploy one public NAT gateway per AZ and route each private subnet to its local NAT for resilience and reduced cross-AZ traffic. One shared NAT is cheaper but creates an AZ dependency and potentially cross-AZ charges. Public NAT requires an Elastic IP and public subnet route to an IGW. Consider S3 gateway endpoints and interface endpoints to reduce NAT traffic. Choose based on availability requirements and actual costs.
+
+**23. How does DNS TTL affect caching and record changes?**
+
+TTL specifies how long DNS resolvers may cache an answer. A TTL of 300 seconds means a resolver can normally retain the answer for five minutes. Lower TTL before a planned cutover and wait for the previous TTL to expire; restore a higher TTL after validation. Alias records to AWS resources may inherit target TTL behavior. DNS failover does not instantly terminate existing connections, and some clients cache beyond TTL. Verify using dig.
+
+**24. How do you determine the maximum number of subnets allowed in an AWS VPC?**
+
+Subnet count is constrained by both available nonoverlapping CIDR space and the VPC subnet service quota. For example, a /16 contains 256 possible /24 blocks, but the account's regional VPC quota may be lower. AWS reserves five IPv4 addresses per subnet. Check Service Quotas for subnets per VPC and request increases where supported. Plan address space for multiple AZs, endpoints, EKS pods and future expansion.
+
+**25. Compare AWS VPCs and Google Cloud VPCs.**
+
+AWS VPCs are regional and subnets are AZ-specific; Google Cloud VPC networks are global and subnets are regional. Both support private addressing, routing, firewall controls and hybrid connectivity. AWS security groups are stateful ENI-level controls; GCP firewall rules use network-level policies with target selectors. AWS Transit Gateway and GCP Network Connectivity Center offer hub connectivity with different models. Design according to provider-specific routing and quotas rather than assuming identical behavior.
+
+**26. Compare REST and WebSocket APIs in API Gateway.**
+
+REST APIs provide request-response HTTP endpoints with methods, integrations, authorization and API management features. WebSocket APIs maintain bidirectional connections using routes such as $connect, $disconnect and custom actions; backends can send messages using the management API. Use REST for CRUD and WebSocket for chat or live notifications. Store connection IDs externally, authorize connection establishment and handle stale connections. HTTP APIs are another lower-complexity option for HTTP workloads.
+
+**27. Which default components are created with a new non-default VPC?**
+
+A newly created non-default VPC includes a main route table with local routing, default network ACL and default security group. It does not automatically create public subnets, an internet gateway or NAT gateway when created as a VPC-only operation. The console's VPC-and-more wizard can create additional components. Inspect DNS settings and explicitly provision subnets, routes and security controls.
+
+**28. How do you associate route tables with public and private subnets?**
+
+Create a public route table with 0.0.0.0/0 pointing to an attached IGW and explicitly associate public subnets. Private subnet route tables can point default IPv4 traffic to a NAT gateway or omit internet routes for isolated workloads. Example: aws ec2 associate-route-table --route-table-id rtb-EXAMPLE --subnet-id subnet-EXAMPLE. Local VPC routes permit internal routing subject to security controls. Check actual associations, not just route table names.
+
+**29. Compare RDS Multi-AZ standby instances and read replicas.**
+
+A conventional RDS Multi-AZ DB instance maintains a synchronous standby for automatic failover; the standby is not a read endpoint. Read replicas generally use asynchronous replication and serve read traffic, with possible lag and optional promotion. Multi-AZ DB clusters differ and can provide readable standbys. Use Multi-AZ for availability and replicas for read scaling or DR. Monitor replica lag and test application reconnection.
+
+**30. How does RDS Proxy solve database connection pooling problems?**
+
+RDS Proxy pools and reuses database connections, reducing connection storms from Lambda or autoscaling applications. Create a proxy in suitable subnets, register the database, configure Secrets Manager or supported IAM authentication and allow app-to-proxy-to-DB security group paths. Use the proxy endpoint in the application. Session pinning can reduce multiplexing efficiency; monitor connection borrowing latency and database connections. It does not replace query optimization.
+
+**31. How do you connect a backend container on EC2 to a private RDS database?**
+
+Place EC2 and RDS in connected private networks, configure the RDS security group to allow the EC2 application security group on the engine port, and use the RDS DNS endpoint. Pass credentials through Secrets Manager and use TLS. Container bridge traffic typically exits via the host networking path. Test DNS and TCP connectivity from the container, then authenticate with the database client. Avoid public database access and hardcoded IP addresses.
+
+**32. What best practices do you follow when provisioning EC2, RDS and MongoDB infrastructure?**
+
+Use private subnets, least-privilege IAM, encrypted storage, backups, patching and monitoring. EC2 should use approved AMIs, IMDSv2 and SSM. RDS should use Multi-AZ when required, restricted security groups and automated backups. For MongoDB choose a managed service or properly configured replica set with authentication, TLS and tested backups; DocumentDB is not fully MongoDB-compatible. Use Terraform, separate environments and load-test capacity.
+
+**33. How do you select an RDS instance size and storage configuration based on workload requirements?**
+
+Measure CPU, memory, database connections, query latency, IOPS and throughput under representative load. Choose a compatible instance family and size with headroom; choose gp3 or provisioned IOPS storage based on engine support and performance requirements. Monitor FreeableMemory, CPUUtilization, ReadLatency, WriteLatency and storage metrics. Enable storage autoscaling with a reviewed maximum where supported. Benchmark before resizing and account for maintenance/failover effects.
+
+**34. How do you grant a developer read-only access to an RDS database?**
+
+Create a database-specific read-only role and grant SELECT only on approved schemas/tables; IAM permissions alone do not grant SQL privileges. For PostgreSQL grant CONNECT, USAGE on schema and SELECT on tables, plus appropriate default privileges for future tables. Use individual identities or supported IAM database authentication, TLS and private connectivity. Avoid shared administrator credentials. Audit access and revoke when no longer required.
+
+**35. How do you respond to RDS storage utilization reaching 95% and prevent recurrence?**
+
+Check FreeStorageSpace, growth rate, logs, temporary files and database table/index usage. Increase allocated storage promptly within engine limits and enable storage autoscaling if supported. Avoid deleting data or logs blindly; coordinate retention and cleanup with DB owners. Monitor storage optimization and performance after modification. Set alarms at earlier thresholds and forecast growth; note that allocated RDS storage generally cannot be reduced in place.
+
+**36. Compare Amazon Aurora and conventional RDS engines, including automatic backups.**
+
+Aurora is an AWS-managed MySQL/PostgreSQL-compatible engine with distributed cluster storage across AZs, writer and reader endpoints and engine-specific scaling features. Conventional RDS supports several engines with instance-oriented storage and deployment options. Both support automated backups and point-in-time recovery when configured; Aurora backup storage and retention behavior differ. Compare compatibility, workload performance, availability and pricing rather than assuming Aurora is always cheaper.
+
+**37. How do you scale an RDS database vertically and horizontally?**
+
+Vertical scaling changes DB instance class and may require a restart or failover. Horizontal read scaling adds read replicas or Aurora readers and routes read-only queries appropriately. Write scaling requires engine-specific approaches such as sharding or redesign; adding ordinary replicas does not scale writes. Use RDS Proxy for connection management, storage autoscaling for capacity and monitoring to identify bottlenecks. Test failover and consistency requirements.
+
+**38. How do you transfer EC2 logs to S3?**
+
+Install a log collector such as CloudWatch Agent or Fluent Bit, configure file paths and rotation, and grant an EC2 role scoped permissions. Send logs to CloudWatch Logs and export batches to S3 or use a supported subscription/delivery pipeline for continuous archival. Alternatively use a collector with S3 output and durable buffering. Encrypt buckets, restrict prefixes, set retention and monitor delivery failures. Avoid static AWS keys and duplicate uploads.
+
+**39. Explain S3 lifecycle policies and versioning.**
+
+Versioning preserves object versions and delete markers, enabling recovery from accidental overwrites/deletes. Lifecycle rules transition eligible objects to cheaper storage classes or expire current/noncurrent versions based on age and filters. Configure noncurrent retention separately and abort incomplete multipart uploads. Consider minimum storage duration, retrieval charges and replication status. Test rules on a limited prefix and protect critical backups with appropriate Object Lock policies.
+
+**40. What is the difference between EBS and EFS?**
+
+EBS is AZ-scoped block storage attached to EC2, suitable for boot disks and databases; snapshots are regional and can be restored in another AZ. EFS is a managed NFS filesystem supporting concurrent Linux clients through mount targets, with regional or One Zone options. Choose EBS for block-level latency and EFS for shared POSIX files. Configure encryption, backups, performance mode and security groups. EBS Multi-Attach has specific constraints.
+
+**41. Explain S3 cross-region replication (CRR).**
+
+Enable versioning on source and destination buckets, configure an IAM replication role and a replication rule targeting another region. Grant KMS permissions for encrypted objects and destination ownership permissions for cross-account replication. New eligible objects replicate asynchronously; use S3 Batch Replication for existing objects. Monitor replication status and failed operations. Replication is not a complete backup because deletion and corruption scenarios depend on rule configuration.
+
+**42. How do you automate AWS backups and retain backup logs?**
+
+Use AWS Backup plans with schedules, retention and resource selections by tags or explicit IDs. Configure encrypted vaults, cross-account/region copies and Vault Lock where appropriate. Monitor backup and restore jobs using EventBridge, CloudWatch and AWS Backup reports; retain audit logs in a protected S3 bucket. Test restores and measure RPO/RTO. Verify supported resource types and permissions rather than assuming every service is covered.
+
+**43. How do you encrypt an EBS volume?**
+
+Enable EBS encryption by default per region or specify encrypted=true and a KMS key when creating volumes. Existing unencrypted volumes cannot be encrypted in place: snapshot, copy snapshot with encryption, create encrypted volume, stop/quiesce workload and replace attachment. Verify filesystem and application before deleting old storage. Ensure KMS grants and key policies allow EC2 and relevant roles. Back up first and plan downtime.
+
+**44. Compare S3 object storage and EBS block storage.**
+
+S3 stores objects addressed by bucket/key through APIs and is suitable for artifacts, backups and data lakes. EBS exposes block devices to EC2 for filesystems and databases, with AZ locality and provisioned performance options. S3 is not a general POSIX disk; EBS is not a globally accessible object store. Choose based on access semantics, latency, durability, sharing and cost. Encrypt and configure backup/retention for both.
+
+**45. How do you restore an EBS snapshot to a volume and attach it to another EC2 instance?**
+
+Create a volume from the snapshot in the destination instance's AZ, selecting size, type and encryption. Attach using aws ec2 attach-volume --volume-id vol-EXAMPLE --instance-id i-EXAMPLE --device /dev/sdf. On Nitro, identify the actual NVMe device with lsblk. Mount the existing filesystem without formatting it; handle duplicate filesystem UUIDs carefully. Verify data and configure persistent mounts using UUID where appropriate. Snapshot consistency depends on the original workload quiescing.
+
+**46. How do you serve a static S3 website through CloudFront without making the bucket public?**
+
+Use a private S3 bucket with Block Public Access enabled and a CloudFront distribution using the S3 REST origin, not the website endpoint. Configure Origin Access Control with signed requests and a bucket policy granting cloudfront.amazonaws.com access restricted to the distribution ARN. Set default root object, HTTPS redirect and ACM certificate in us-east-1 for custom domains. Configure Route 53 alias and cache policies. For SPA routing handle errors or URI rewrites carefully.
+
+**47. Compare EBS-backed and instance-store-backed EC2 instances.**
+
+EBS-backed instances boot from persistent EBS volumes and can normally stop/start while retaining root data. Instance-store-backed roots use ephemeral host storage and cannot retain data through stop/termination or host failure. Instance store can also be attached to EBS-backed instances for temporary high-performance data. Use EBS for durable application state and instance store for caches/scratch with replication. Check DeleteOnTermination settings and backup requirements.
+
+**48. Compare Amazon S3 storage classes and their use cases.**
+
+S3 Standard suits frequently accessed data; Intelligent-Tiering suits unpredictable access; Standard-IA and One Zone-IA suit infrequent access with different resilience; Glacier Instant Retrieval, Flexible Retrieval and Deep Archive suit progressively colder archives with different retrieval latency/cost. S3 Express One Zone targets low-latency single-AZ workloads. Evaluate minimum duration, retrieval fees, object size and availability. Use lifecycle rules based on measured access patterns.
+
+**49. Explain ECS, EKS and Fargate. Compare Fargate with EKS worker nodes.**
+
+ECS is AWS-native container orchestration; EKS is managed Kubernetes. Fargate supplies serverless container compute for supported ECS tasks and EKS pods, avoiding direct worker-node management. EKS EC2 nodes support broader workloads, DaemonSets and custom host configuration; Fargate has workload and networking constraints. Choose ECS for simpler AWS-native orchestration, EKS for Kubernetes ecosystem needs, and compute mode based on isolation, cost and operational control.
+
+**50. What event sources can trigger AWS Lambda?**
+
+Lambda can be invoked synchronously by API Gateway or SDK, asynchronously by S3/EventBridge/SNS, or through event source mappings for SQS, Kinesis, DynamoDB Streams and supported brokers. Configure invocation permissions or execution-role polling permissions as appropriate. Each source has different retry, batching and ordering semantics. Design idempotent handlers, DLQs/destinations where supported, concurrency limits and monitoring. Avoid recursive S3 triggers by separating input/output prefixes.
+
+**51. How do you partition EC2 storage for an application and its observability stack? Explain partitioning steps and AWS tools.**
+
+Use separate encrypted EBS volumes for application data and observability data when isolation is needed. Identify devices with lsblk, create partitions/filesystems only on new empty disks, mount to paths such as /data and /var/lib/monitoring, and persist using UUID in /etc/fstab. Use LVM if flexible allocation is required. For existing disks snapshot first; grow EBS then partition/filesystem with growpart and resize2fs or xfs_growfs as appropriate. Monitor disk usage with CloudWatch Agent; never format a disk containing required data.
+
+**52. Compare Lambda and Step Functions and explain how they work together.**
+
+Lambda executes individual functions; Step Functions orchestrates workflows with states, branching, retries, timeouts and service integrations. Example: validate an uploaded document with Lambda, run parallel processing tasks, then persist results and notify. Standard and Express workflows have different duration, execution and pricing characteristics. Keep payloads small and store large artifacts in S3. Configure IAM, error handling and idempotency; avoid using Lambda sleep loops for orchestration.
+
+**53. Explain Auto Scaling policy types and target tracking.**
+
+EC2 Auto Scaling supports target tracking, step scaling, simple scaling, scheduled and predictive scaling. Target tracking adjusts capacity to maintain a metric such as average CPU at 60%. Step scaling changes capacity by configured amounts based on alarm breach severity. Scheduled actions set capacity for known peaks; predictive scaling forecasts patterns. Configure min/max capacity, warmup and health checks. Choose metrics that correlate with per-instance load and monitor scaling activities.
+
+**54. How do you migrate an EC2 instance between AWS regions?**
+
+Create an AMI of the source instance after ensuring application consistency, copy the AMI to the destination region with appropriate KMS encryption, then launch using destination VPC/subnets, security groups and IAM profile. Recreate regional dependencies, EIPs and DNS as needed. For minimal downtime replicate changing data separately and perform a controlled cutover. Test application and rollback before retiring the source. AMI copy does not migrate all external dependencies.
+
+**55. How do you configure ECS using EC2 capacity?**
+
+Create an ECS cluster, EC2 launch template with ECS-optimized AMI, instance role and user data setting ECS_CLUSTER, and an ASG. Associate an ECS capacity provider with managed scaling as appropriate. Register a task definition with image, CPU/memory, ports, task/execution roles and logging. Create a service using the capacity provider and optional ALB. Verify registered container instances, task placement and target health. Use private subnets and patch hosts.
+
+**56. What types of EKS node groups are available? Define node group.**
+
+A node group is a set of worker nodes with shared configuration and scaling characteristics. EKS supports managed EC2 node groups and self-managed EC2 nodes; Fargate profiles schedule eligible pods without conventional node groups. EKS Auto Mode offers managed compute provisioning with its own model. Managed node groups simplify updates and draining, while self-managed nodes offer more control. Choose based on workload requirements, instance types, lifecycle and cost.
+
+**57. What prerequisites are needed to create an EKS cluster with worker nodes?**
+
+Prepare an AWS identity with scoped permissions, VPC with suitable subnets in multiple AZs, cluster IAM role, node IAM role and security/network access. Configure endpoint access, DNS, ECR/S3 connectivity, supported Kubernetes version and add-ons. Create cluster and node group using eksctl, Terraform or AWS APIs. Configure kubeconfig and access entries, then verify kubectl get nodes and system pods. Plan IP capacity, logging and workload identity.
+
+**58. How do you troubleshoot an inaccessible web application when EC2 is running?**
+
+Check EC2 status checks, application process and listening address/port using SSM or SSH. Test curl localhost and ss -lntp. Verify security groups, NACLs, route tables, public IP/IGW or ALB target health, DNS and TLS. Inspect application and system logs, CPU/memory/disk and firewall rules. If behind ALB, test health check path and app security group source. Correct the specific failing layer rather than opening all ports.
+
+**59. What are Lambda execution limits and how do Lambda container images work?**
+
+Lambda has a maximum execution timeout of 900 seconds, memory configuration up to 10,240 MB and configurable ephemeral storage up to 10,240 MB. Container images can be up to 10 GB uncompressed and must implement the Lambda runtime API using a compatible image/runtime interface client. Push to ECR in the function region and deploy by image URI. Images do not remove timeout or concurrency constraints. Check current service quotas and invocation payload limits for the selected mode.
+
+**60. What is an EC2 instance profile?**
+
+An instance profile is the IAM container used to attach an IAM role to EC2. Applications obtain temporary credentials through instance metadata and AWS SDK credential chains. Create a role trusted by ec2.amazonaws.com, attach least-privilege policies, create/associate the instance profile and require IMDSv2. Avoid storing access keys on the instance. Verify with aws sts get-caller-identity and inspect role association if access fails.
+
+**61. How do you schedule Auto Scaling for predictable daily peak traffic?**
+
+Create scheduled ASG actions before predictable peaks to raise minimum/desired capacity and later lower it safely. Use recurrence and time zone settings appropriate to business hours. Combine with target tracking for unexpected demand and configure warmup, health checks and maximum capacity. Load-test the schedule and monitor scaling activity. Do not scale down below required availability or interrupt long-running jobs without draining.
+
+**62. What is EC2 Image Builder?**
+
+EC2 Image Builder automates creation, testing and distribution of golden AMIs or supported container images. Define a recipe with base image and components, infrastructure configuration, distribution settings and pipeline schedule. Apply patches and hardening, run tests, scan artifacts and distribute approved AMIs to target accounts/regions. Update launch templates through controlled deployment rather than modifying production instances manually. Monitor build failures and retain rollback versions.
+
+**63. How do you select EC2 instance families for a workload? How do you select and provision an appropriately sized EC2 development instance?**
+
+Choose general-purpose M/T families for balanced workloads, C for compute-intensive, R for memory-intensive, I for storage-intensive and G/P for GPU needs. For development start with measured CPU/RAM/storage requirements and a modest compatible instance, considering burst credits and architecture. Provision using approved AMI, encrypted EBS, private subnet, IAM role and SSM. Monitor utilization and rightsize; stop unused development instances and tag ownership.
+
+**64. How do you access EC2 without password authentication?**
+
+Use SSH public-key authentication with protected private keys, EC2 Instance Connect where supported, or preferably Systems Manager Session Manager with IAM authorization. SSM requires agent, instance role and connectivity to service endpoints. Disable password authentication where appropriate, restrict SSH ingress and audit sessions. Example: aws ssm start-session --target i-EXAMPLE. Do not share private keys or expose SSH broadly.
+
+**65. How do you share a KMS-encrypted AMI across AWS accounts?**
+
+Encrypted AMIs backed by snapshots encrypted with a customer-managed KMS key can be shared with authorized accounts by granting AMI launch permissions and required KMS key access. AWS-managed default EBS keys cannot be shared cross-account; copy/re-encrypt with a customer-managed key first. Recipient can copy the shared AMI using its own key. Verify snapshot/key permissions, region and organization policies. Revoke temporary sharing after migration.
+
+**66. How do you troubleshoot an EC2 instance without internet connectivity?**
+
+Check whether the instance is public or private. Public IPv4 internet access requires public IP, subnet route to IGW and permitted SG/NACL traffic. Private access typically requires NAT gateway with correct public route or service-specific endpoints. Inspect DNS resolution, route associations, NAT status, NACL ephemeral ports, host firewall and proxy settings. Test DNS and HTTPS separately using curl and dig. VPC Flow Logs can identify rejected flows but not application-layer errors.
+
+**67. How do Lambda retries and failure handling differ by invocation type?**
+
+Synchronous invocation returns errors to the caller, which controls retries. Asynchronous invocation queues events and retries function errors by default, with configurable event age/retry settings and destinations or DLQ. Event source mappings have source-specific retry and batch semantics: SQS uses visibility timeout/redrive, streams can block on failed records unless configured otherwise. Implement idempotency, partial batch responses where supported, alarms and poison-message handling.
+
+**68. How do you run a container on an ECS cluster?**
+
+Push the image to ECR, create a task definition specifying image digest, CPU/memory, roles, ports and logging, then run a task or create a service in an ECS cluster. Select Fargate or EC2 capacity provider, subnets and security groups as appropriate. Example: aws ecs run-task --cluster CLUSTER --task-definition FAMILY --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[subnet-EXAMPLE],securityGroups=[sg-EXAMPLE],assignPublicIp=DISABLED}'. Verify task stopped reasons and logs; private tasks need registry connectivity.
+
+**69. How do you install a package on an EC2 instance when SSH is unavailable?**
+
+Use Systems Manager Run Command with AWS-RunShellScript on a managed instance, granting the operator scoped permissions. Run the appropriate package manager command, e.g. sudo dnf install -y nginx on Amazon Linux 2023. Check command output and exit status. SSM requires agent, instance profile and endpoint connectivity. If unavailable, use approved image replacement or offline volume recovery rather than opening unrestricted SSH. Validate package source and version.
+
+**70. How do you troubleshoot missing CloudWatch logs from a Lambda function?**
+
+Verify the function was invoked and inspect invocation/error metrics. Ensure its execution role permits logs:CreateLogGroup, logs:CreateLogStream and logs:PutLogEvents for the configured log group. Check region, log group name, retention and logging configuration. A function can fail before application logging; inspect runtime initialization errors. Test a controlled invocation and check CloudWatch Logs. Do not grant broad administrator permissions to solve missing logs.
+
+**71. When should you choose EC2 instead of Lambda?**
+
+Choose EC2 for long-running processes, custom OS/kernel requirements, persistent connections, specialized hardware or workloads exceeding Lambda runtime limits. Lambda suits event-driven short-lived tasks with managed scaling and per-use billing. Compare steady-state utilization, latency, operational overhead and cost. Containers on ECS/EKS may be a middle ground. EC2 requires patching and capacity management; Lambda requires stateless/idempotent design.
+
+**72. How do you recover access to an EC2 instance after losing its PEM private key?**
+
+AWS cannot recover the original private key. If SSM or EC2 Instance Connect is configured, use authorized access to install a new public key. Otherwise for EBS-backed Linux, stop the instance, snapshot root volume, attach it to a recovery instance in the same AZ, mount and update the correct user's authorized_keys with proper ownership/permissions, then reattach and boot. Plan downtime and encryption permissions. Revoke lost key access and verify recovery.
+
+**73. Compare ECS tasks and services.**
+
+A task is a running instance of a task definition, suitable for one-off jobs or batch work. A service maintains a desired number of tasks, replaces unhealthy tasks and supports rolling deployments, load balancing and scaling. Use run-task for a migration job and create-service for a continuously available API. Both use task/execution roles and capacity configuration. Monitor stopped reasons, deployment events and application logs.
+
+**74. How does ECS service auto scaling work?**
+
+ECS Service Auto Scaling uses Application Auto Scaling to adjust desired task count. Register the service scalable target with min/max capacity and configure target tracking (CPU, memory or ALB requests per target), step or scheduled scaling. For EC2 capacity ensure the capacity provider can add hosts; Fargate manages underlying capacity subject to quotas. Configure cooldowns and health checks, and monitor pending tasks and scaling events.
+
+**75. Can an Auto Scaling group and its load balancer reside in different AWS regions?**
+
+No, an ASG and its directly associated ELB target groups/load balancer must be in the same region, with compatible VPC configuration. For multi-region availability deploy independent ASGs and load balancers per region and route traffic using Route 53 or Global Accelerator. Replicate application artifacts and data, test regional failover and maintain independent capacity. Do not attempt to attach a remote-region target group directly.
+
+**76. How do you configure ECR lifecycle policies to remove old or untagged images?**
+
+Configure an ECR lifecycle policy with rulePriority, selection and action expire. Example selection: tagStatus=untagged, countType=sinceImagePushed, countUnit=days, countNumber=14. For tagged builds retain a defined number using imageCountMoreThan and tag filters. Preview policy results before applying and preserve deployed/rollback digests. Lifecycle expiration can affect future pulls even if running containers continue. Monitor repository usage and scan findings.
+
+**77. How do you monitor load balancer target health? Explain target health probes in an Auto Scaling context.**
+
+Configure target group health check protocol, port, path, interval, timeout and healthy/unhealthy thresholds. Inspect aws elbv2 describe-target-health --target-group-arn ARN and HealthyHostCount/UnHealthyHostCount metrics. In ASG enable ELB health checks and appropriate grace period so unhealthy instances can be replaced after initialization. Diagnose response codes, security groups and readiness. Use a lightweight meaningful health endpoint and avoid premature replacement.
+
+**78. How do you configure CloudFront?**
+
+Create a distribution with an S3 or HTTP origin, configure cache behaviors, allowed methods, cache/origin request policies and HTTPS viewer policy. Use OAC for private S3, ACM certificate in us-east-1 for custom domain, Route 53 alias and optional WAF. Set TTLs according to content; use versioned asset names and targeted invalidations. Verify headers, cache hit ratio, origin errors and access logs. Do not cache personalized responses without correct cache keys.
+
+**79. Compare active-active and active-passive architectures.**
+
+Active-active serves traffic from multiple sites simultaneously, improving utilization and potentially reducing latency but requiring data consistency and conflict handling. Active-passive serves from primary and keeps standby ready for failover, simplifying writes but potentially increasing recovery time. Choose based on RTO/RPO, cost and application state. Use health-based routing, replicated data, tested failover/failback and capacity planning. Multi-AZ alone is not multi-region DR.
+
+**80. How does weighted load balancer routing work?**
+
+ALB listener rules can forward to multiple target groups with relative weights, e.g. 90 to stable and 10 to canary. Weights distribute requests probabilistically; they are not exact per-user guarantees. Configure target group stickiness if required and monitor errors/latency per group. ALB does not automatically redistribute a weighted group's traffic merely because that group has no healthy targets. Use deployment automation to adjust weights and roll back promptly.
+
+**81. How does global server load balancing work?**
+
+Global server load balancing routes users among regional endpoints using DNS policies or global network acceleration. Route 53 supports latency, weighted, geolocation and failover routing with health evaluation. Global Accelerator provides static anycast IPs and routes supported traffic over AWS backbone to healthy endpoints. CloudFront accelerates HTTP content through edge caching. Choose based on protocol, caching, failover speed and data residency; test from multiple regions.
+
+**82. How do you reduce latency for international users of an application hosted in India?**
+
+Use CloudFront for cacheable HTTP assets and optimized origin connections; consider Global Accelerator for dynamic TCP/UDP traffic to supported endpoints. Deploy additional regional application capacity near users if latency remains unacceptable, using Route 53 latency routing and suitable data replication. Optimize payloads, compression, database queries and connection reuse. Measure real-user latency and cache hit ratio; CDN cannot eliminate origin processing or cross-region database latency.
+
+**83. How do you troubleshoot a load balancer that does not accept HTTPS requests?**
+
+Check listener on port 443, certificate status/hostname, TLS policy and security group ingress. Verify DNS points to the correct load balancer, NACLs and client connectivity. Use curl -v https://HOST and openssl s_client -connect HOST:443 -servername HOST. Inspect listener rules, target health and backend protocol; frontend TLS termination does not require backend HTTPS unless policy demands it. Review ELB logs and certificate renewal status.
+
+**84. How do you implement AWS cost optimization?**
+
+Use Cost Explorer, budgets and cost allocation tags to identify spend. Rightsize EC2/RDS, stop idle development resources, use autoscaling, Graviton where compatible and Savings Plans/Reserved Instances for predictable usage. Use Spot for fault-tolerant workloads, S3 lifecycle policies, appropriate EBS types and endpoint/NAT optimization. Remove orphaned resources only after ownership checks. Measure unit cost and reliability; commitments should follow usage analysis.
+
+**85. Compare ALB and NLB and explain when to choose each. Discuss ACM certificates, routing and security groups.**
+
+ALB operates at HTTP/HTTPS layer 7 with host/path routing, redirects and WAF integration. NLB operates at layer 4 for TCP/UDP/TLS, static IPs and high-throughput connection workloads. Both support ACM certificates on appropriate HTTPS/TLS listeners; NLB can also pass TLS through TCP. ALB uses security groups; NLB supports security groups when configured appropriately, with creation-time constraints. Choose based on protocol, routing and source IP requirements.
+
+**86. How do ALB sticky sessions work? Troubleshoot load-balancer sticky-session failures.**
+
+ALB stickiness associates requests with a target using load-balancer-generated or application cookies when configured. Enable stickiness on the target group and set suitable duration; for weighted forwarding configure target group stickiness separately if needed. Troubleshoot cookie domain/path, browser acceptance, expiration, target health and rule configuration. Test repeated requests with curl cookie jar. Prefer stateless applications or shared session storage because unhealthy targets and deployments can break affinity.
+
+**87. What is connection draining or target deregistration delay?**
+
+Deregistration delay allows existing requests/connections to finish after a target is removed from service, while new traffic is generally directed elsewhere. Configure target group deregistration_delay.timeout_seconds based on request duration and protocol behavior. Coordinate with ASG lifecycle hooks, ECS stop timeout or Kubernetes termination grace period. Monitor draining state and errors. Long-lived connections may need explicit shutdown handling; do not assume all requests finish before timeout.
+
+**88. Compare AWS Config and CloudTrail.**
+
+CloudTrail records AWS API activity and identity details for auditing; AWS Config records supported resource configurations and evaluates compliance rules. Use CloudTrail to determine who changed a security group and Config to see its configuration history and compliance. Enable appropriate trails/data events and Config recording across accounts/regions, protect logs and monitor delivery. They complement rather than replace each other.
+
+**89. How do you route different URL paths to different application targets? Discuss whether multiple load balancers can serve different subpages.**
+
+Use an ALB HTTPS listener with path-based rules: /api/* forwards to API target group and /images/* to image service. Host-based rules can route separate domains. Multiple load balancers can serve distinct hostnames or sit behind a routing layer such as CloudFront behaviors; DNS alone cannot route URL paths. Configure priorities, default action and health checks. Verify with curl and inspect access logs; account for path rewriting requirements.
+
+**90. What is the purpose of appspec.yml in AWS CodeDeploy?**
+
+appspec.yml tells CodeDeploy how to deploy an application. For EC2/on-premises it specifies files, permissions and lifecycle hooks such as BeforeInstall, AfterInstall and ValidateService. ECS/Lambda deployments use different AppSpec schemas for target revisions and hooks. Store it with the revision, validate syntax and ensure deployment agent/roles are configured. Make hooks idempotent and log failures; configure rollback on deployment failure.
+
+**91. How do you configure application environment variables in AWS services?**
+
+Use Lambda environment variables, ECS task definition environment/secrets, EKS ConfigMaps/Secrets or EC2 bootstrap/SSM Parameter Store depending on service. Store sensitive values in Secrets Manager or encrypted parameter store and grant workload identity access. Avoid embedding secrets in images, Git or logs. Changes may require new task revisions, pod rollout or function configuration updates. Validate environment-specific settings and rotation behavior.
+
+**92. What are CloudWatch log groups and log streams?**
+
+A CloudWatch log group is a logical collection sharing retention, access and encryption settings. A log stream is a sequence of events from a source such as an instance, container or Lambda execution environment. Configure retention explicitly, use structured logs and query with Logs Insights. Grant scoped write/read permissions and use subscription filters for downstream processing. Monitor ingestion failures and costs.
+
+**93. How do you publish a custom CloudWatch metric?**
+
+Publish using AWS CLI or SDK: aws cloudwatch put-metric-data --namespace MyApp --metric-name QueueDepth --value 42 --unit Count --dimensions Environment=prod. Use consistent dimensions, timestamps and units. Configure IAM cloudwatch:PutMetricData and alarms on the correct namespace/dimension combination. CloudWatch Agent or Embedded Metric Format can collect application/host metrics. Avoid high-cardinality dimensions that increase cost.
+
+**94. How do you build a CI/CD pipeline using CodeBuild, CodeDeploy and CodePipeline?**
+
+CodePipeline orchestrates source, build, approval and deployment stages. CodeBuild reads buildspec.yml to test/build artifacts, publish images or package files. CodeDeploy consumes the revision and AppSpec to deploy to EC2/ECS/Lambda with supported strategies. Use encrypted artifact bucket, scoped service roles, immutable versions and manual production approval. Configure CloudWatch logs, deployment alarms and rollback. Verify artifacts and deployment health at each stage.
+
+**95. How do you investigate an unexpected spike in AWS billing?**
+
+Use Cost Explorer grouped by service, region, account and usage type; compare daily/hourly trends where available. Check Cost and Usage Reports/Data Exports for resource-level detail, CloudTrail for recent changes and service metrics for traffic spikes. Investigate NAT/data transfer, idle compute, logs and unexpected scaling. If compromise suspected, contain credentials and contact AWS Support. Configure budgets and Cost Anomaly Detection; avoid deleting production resources blindly.
+
+**96. What is AWS AppConfig and how is it used? Discuss configuration storage for a migrated monolith.**
+
+AWS AppConfig manages validated, versioned application configuration and controlled rollout with alarms/rollback. Store nonsecret configuration in hosted configuration, S3 or supported parameter sources; use Secrets Manager for credentials. For a migrated monolith externalize environment settings and feature flags, integrate AppConfig Agent or SDK and cache last known good values. Define validators and deployment strategies. Test behavior when configuration retrieval fails.
+
+**97. How does HTTP-to-HTTPS redirection work, and where must a valid TLS certificate be configured?**
+
+Configure HTTP listener on port 80 to redirect to HTTPS port 443, preserving host/path/query as appropriate. Install a valid certificate on the component terminating TLS, such as ALB, CloudFront or application server. CloudFront custom certificates use ACM us-east-1; regional ALB certificates must be in its region. Backend TLS is separate if required. Verify redirect loops, hostname coverage, certificate chain and security groups.
+
+**98. Can an S3 bucket be accessed from another AWS region? The source region us-south-1 is not a standard AWS region identifier.**
+
+Yes, S3 buckets can be accessed from other regions with authorized requests using the correct bucket region endpoint or SDK region discovery. Cross-region data transfer charges and latency may apply. A VPC gateway endpoint is regional and does not provide arbitrary cross-region S3 routing. Use replication for local copies when justified. us-south-1 is not a standard AWS region code; verify actual region with get-bucket-location or HeadBucket.
+
+**99. Which AWS filesystem would you choose when migrating a monolith that uses local filesystem storage?**
+
+For shared Linux POSIX storage use EFS; for Windows SMB use FSx for Windows File Server; for specialized high-performance workloads evaluate FSx for Lustre or other FSx options. If the monolith needs a single host block device, EBS may suffice. Assess locking, permissions, latency, throughput and concurrent access. Migrate with DataSync or approved copy tools, verify metadata and test application compatibility. S3 requires application changes for ordinary filesystem semantics.
+
+**100. Explain all AWS Elastic Load Balancing types and their use cases.**
+
+ALB supports HTTP/HTTPS layer-7 routing; NLB supports TCP/UDP/TLS layer-4 traffic; Gateway Load Balancer distributes traffic to virtual network appliances using GENEVE; Classic Load Balancer is legacy with limited features. Select ALB for web APIs, NLB for non-HTTP or static-IP needs, GWLB for inspection appliances. Configure health checks, multi-AZ capacity, security controls and monitoring. Prefer modern load balancers for new designs.
+
+**101. Which metrics monitor EC2 CPU and memory, and how do you collect them?**
+
+EC2 publishes CPUUtilization and other basic metrics to CloudWatch; detailed monitoring increases frequency. Guest memory and filesystem utilization require CloudWatch Agent or another collector. Install agent, configure mem_used_percent and disk_used_percent, attach scoped IAM role and verify metrics in CWAgent namespace. Set alarms based on workload baselines. Distinguish EBS volume metrics from guest filesystem usage and avoid excessive metric dimensions.
+
+**102. How do you set up networking in an AWS VPC? Include services required to expose an EC2 application to the internet.**
+
+Create VPC CIDR, subnets across AZs, route tables, IGW and security groups. For a public EC2 app assign public IP and route public subnet to IGW; preferably place app in private subnets behind internet-facing ALB in public subnets. Add NAT/endpoints for outbound needs, ACM certificate and Route 53 alias. Restrict app ingress to ALB SG and configure NACLs, health checks and logging. Verify DNS, routes and target health.
+
+**103. Where should an RDS database be deployed within a VPC?**
+
+Deploy RDS in private DB subnets across at least two AZs using a DB subnet group. Disable public accessibility and allow engine port only from approved application security groups. Enable encryption, backups, monitoring and Multi-AZ as required. Access via private connectivity or controlled SSM forwarding for administration. Use DNS endpoint rather than fixed IP and enforce TLS. Database subnet does not need direct internet ingress.
+
+**104. How can a user obtain authorized access to an S3 bucket?**
+
+Grant authorized IAM principal access through identity policy, bucket policy or scoped access point, subject to explicit denies, SCPs and endpoint policies. Cross-account access normally requires both sides' authorization. For temporary object access use presigned URLs with limited lifetime and signer permissions. KMS-encrypted objects also require key permissions. Keep Block Public Access enabled unless a reviewed public use case exists. Diagnose with caller identity and policy evaluation.
+
+**105. How do you connect AWS databases, EC2, EKS and ECS services, including using ECS Exec?**
+
+Use VPC routing and security groups to connect EC2, EKS pods and ECS tasks to private database endpoints. Use workload-specific IAM roles, Secrets Manager and TLS. For ECS Exec enable execute command on service/task, ensure task role SSM messaging permissions and endpoint connectivity, then aws ecs execute-command --cluster CLUSTER --task TASK --container APP --interactive --command /bin/sh. Audit sessions and restrict access. EKS uses kubectl exec with RBAC; neither should replace normal deployment workflows.
+
+**106. How do you create Lambda functions and package and deploy artifacts?**
+
+Create a function with runtime, handler, execution role and configuration. For ZIP deployment package code and dependencies for target architecture/runtime, then aws lambda update-function-code --function-name NAME --zip-file fileb://function.zip. Larger artifacts can use S3 or ECR container images. Publish versions and aliases for controlled rollout; configure triggers, permissions, timeout and logging. Test event payloads and monitor errors. Do not package secrets.
+
+**107. Can AMI metadata be recovered from an EBS snapshot, and what limitations apply?**
+
+An EBS snapshot contains block data, not the full AMI registration metadata such as launch permissions, architecture, boot mode and block device mappings. If original AMI still exists inspect describe-images; otherwise use inventory/CloudTrail records and inspect restored filesystem. Register a new AMI from a suitable bootable snapshot with correct architecture, root device and boot settings. Test boot before use; metadata cannot always be reconstructed exactly.
+
+**108. Describe what you implemented using Lambda and API Gateway in your project.**
+
+A lab example is API Gateway exposing POST /orders, invoking Lambda to validate input and write to DynamoDB, then returning a structured HTTP response. Configure IAM permissions, authorization, throttling, CORS and CloudWatch logs. Deploy through IaC and test valid/invalid requests. Use idempotency keys for repeated submissions and alarms for errors/latency. In interviews distinguish actual project experience from this example; do not invent production results.
+
+**109. Can an AWS CodeBuild buildspec be reused? Explain the context and constraints (source mentions Terraform).**
+
+Yes. A buildspec can be shared across CodeBuild projects if runtime, paths, variables, roles and artifacts are compatible. Store it in source or use supported project/build overrides; parameterize environment-specific values. For Terraform run init, fmt/validate and plan, publish restricted plan artifact and use separate approved apply stage. Avoid reusing production credentials or state keys across environments. Pin build image and tool versions.
+
+**110. Describe how you deploy applications on AWS, including supporting services used with EKS.**
+
+A typical EKS workflow provisions VPC, IAM, cluster/node capacity and add-ons with Terraform; CI tests, scans and builds an image, pushes to ECR and updates GitOps manifests. Argo CD or approved CD deploys to EKS. Use ALB controller/Ingress, Route 53, ACM, Secrets Manager, CloudWatch/Prometheus and autoscaling as needed. Verify rollout, health and metrics, then roll back via Git if necessary. Describe only actual project experience.
+
+> Coverage: 129 of 179 question groups. Advanced questions pending.
