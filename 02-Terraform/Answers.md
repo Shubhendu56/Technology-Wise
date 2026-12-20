@@ -162,4 +162,170 @@ Terraform Core parses HCL, evaluates expressions, builds the dependency graph, c
 
 With Terraform 1.10 or newer, set `use_lockfile = true` in the S3 backend and initialize again. Grant the execution role `s3:GetObject` and `s3:PutObject` on the state object and `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on its `.tflock` object, plus appropriate bucket listing and KMS permissions if needed. Example key `prod/network.tfstate` uses lock `prod/network.tfstate.tflock`. Enable versioning for recovery. DynamoDB locking is deprecated; during migration ensure all clients coordinate using compatible locking settings before removing the old mechanism. Test contention in a nonproduction environment.
 
-> Coverage: 26 of 108 question groups. Remaining questions are pending.
+**12. Explain Terraform modules and their folder structure. Describe VPC and EKS Terraform file structure. Explain how to create and reference a module.**
+
+A module is a directory of Terraform configuration with inputs, resources and outputs. The root module calls child modules; Terraform loads all .tf files in a directory together, not in filename order. A practical layout is:
+
+```text
+modules/vpc/{main.tf,variables.tf,outputs.tf,versions.tf}
+modules/eks/{main.tf,variables.tf,outputs.tf,versions.tf}
+environments/prod/{main.tf,providers.tf,backend.tf,variables.tf,terraform.tfvars}
+```
+
+The VPC module exports private subnet IDs and the EKS module accepts them. In the root:
+
+```hcl
+module "vpc" {
+  source = "../../modules/vpc"
+  cidr   = "10.0.0.0/16"
+}
+module "eks" {
+  source     = "../../modules/eks"
+  subnet_ids = module.vpc.private_subnet_ids
+}
+```
+
+Declare matching input variables and outputs in each child. The output reference creates an implicit dependency. Run terraform init after adding a module, then validate and plan. Keep backend configuration in the root, provider requirements in children, and credentials outside code. Pin remote module versions and separate production state from development.
+
+**13. Compare count and for_each with examples.**
+
+count creates indexed instances; for_each creates instances keyed by a map or set of strings. For identical instances use count = 3 and addresses such as aws_instance.web[0]. For stable named instances use:
+
+```hcl
+resource "aws_instance" "web" {
+  for_each      = { api = "t3.small", worker = "t3.medium" }
+  ami           = var.ami
+  instance_type = each.value
+  tags          = { Name = each.key }
+}
+```
+
+Removing api affects only aws_instance.web["api"]; removing a middle list element used with count can shift later indices and cause updates or replacement. Keys must be known at plan time and cannot be sensitive. To migrate existing instances, use explicit moved blocks mapping each old index to its corresponding new key, then review the plan.
+
+**14. How do you use locals and cidrsubnet to divide a /16 network into /21 subnets?**
+
+A /16 contains 65,536 IPv4 addresses; adding five prefix bits creates 32 /21 networks of 2,048 addresses each. cidrsubnet takes the parent prefix, number of additional bits and subnet index.
+
+```hcl
+locals {
+  vpc_cidr = "10.0.0.0/16"
+  subnets  = [for i in range(32) : cidrsubnet(local.vpc_cidr, 5, i)]
+}
+output "subnets" {
+  value = local.subnets
+}
+```
+
+The first three are 10.0.0.0/21, 10.0.8.0/21 and 10.0.16.0/21; the last is 10.0.248.0/21. AWS reserves five addresses per subnet, leaving 2,043 usable. Assign stable indices to availability zones and tiers to avoid renumbering existing subnets. Verify expressions using terraform console.
+
+**15. Write a reusable Terraform module to provision an EKS cluster.**
+
+A reusable EKS module should accept network and IAM inputs, expose cluster details and avoid embedding credentials. Example child main.tf (declare name, subnet_ids, cluster_role_arn and node_role_arn as typed inputs):
+
+```hcl
+resource "aws_eks_cluster" "this" {
+  name     = var.name
+  role_arn = var.cluster_role_arn
+  vpc_config {
+    subnet_ids              = var.subnet_ids
+    endpoint_private_access = true
+    endpoint_public_access  = false
+  }
+}
+resource "aws_eks_node_group" "this" {
+  cluster_name    = aws_eks_cluster.this.name
+  node_group_name = "general"
+  node_role_arn   = var.node_role_arn
+  subnet_ids      = var.subnet_ids
+  instance_types  = ["m6i.large"]
+  scaling_config {
+    desired_size = 2
+    min_size     = 2
+    max_size     = 4
+  }
+}
+output "cluster_name" {
+  value = aws_eks_cluster.this.name
+}
+```
+
+The caller supplies subnets spanning at least two supported AZs and preconfigured cluster/node IAM roles with required policies attached before creation. Private nodes need NAT or appropriate VPC endpoints for AWS APIs and image pulls. Configure EKS access entries for administrators, add-ons, logging and workload identity separately. Run init, validate and plan; after apply use aws eks update-kubeconfig --name NAME --region REGION from a network that can reach the private endpoint, then kubectl get nodes. Check IAM, subnet IP capacity and network connectivity if nodes fail to join. This is a minimal module, not a complete production baseline.
+
+**16. How do you provision multiple EC2 instances with different AMIs, types, tags and volumes using a map and for_each?**
+
+Use a map keyed by stable logical instance names and a typed object for each instance's settings.
+
+```hcl
+variable "instances" {
+  type = map(object({
+    ami           = string
+    instance_type = string
+    tags          = map(string)
+    volume_gib    = number
+  }))
+}
+resource "aws_instance" "this" {
+  for_each      = var.instances
+  ami           = each.value.ami
+  instance_type = each.value.instance_type
+  tags          = merge(each.value.tags, { Name = each.key })
+  root_block_device {
+    volume_size = each.value.volume_gib
+    volume_type = "gp3"
+    encrypted   = true
+  }
+}
+```
+
+Supply the map in terraform.tfvars, for example api = { ami = "ami-REPLACE", instance_type = "t3.small", tags = { Env = "dev" }, volume_gib = 30 } inside instances. Replace the placeholder with a valid regional AMI. Add explicit subnet and security group inputs for nondefault networks. Root volumes cannot be shrunk in place; AMI changes typically replace instances. For independent data volumes use aws_ebs_volume and aws_volume_attachment with matching AZs. Inspect terraform plan for each keyed address before applying.
+
+**17. Compare Terraform list and tuple types.**
+
+A list is an ordered collection whose elements share one type, such as list(string). A tuple has a fixed length and a type for each position, such as tuple([string, number, bool]). The literal ["web", 2, true] is a tuple before contextual conversion. Terraform can convert compatible tuples to lists, potentially coercing values to a common type. Use lists for variable-length homogeneous collections (subnet IDs) and tuples for fixed positional contracts; prefer objects when named fields improve readability. Use terraform console and type(...) to inspect inferred types.
+
+**18. How does the external data source execute an external program and return data to Terraform?**
+
+The external provider runs a local executable during data-source evaluation, sends a JSON object of string values on stdin and expects a JSON object of string values on stdout. Example:
+
+```hcl
+data "external" "lookup" {
+  program = ["python3", "${path.module}/lookup.py"]
+  query   = { environment = "dev" }
+}
+output "label" {
+  value = data.external.lookup.result.label
+}
+```
+
+```python
+import json, sys
+query = json.load(sys.stdin)
+print(json.dumps({"label": query["environment"] + "-app"}))
+```
+
+Declare hashicorp/external in required_providers. The executable must exist on the Terraform runner, return zero on success and write diagnostics to stderr, not stdout. Keep it deterministic and read-only because plans can rerun it; avoid passing secrets because results may enter state. Prefer native provider data sources where possible.
+
+**19. How do you verify that a particular AMI exists in an AWS account using Terraform?**
+
+Use an aws_ami data source scoped to the intended AWS provider region and trusted owner:
+
+```hcl
+data "aws_ami" "selected" {
+  owners = [var.ami_owner_account_id]
+  filter {
+    name   = "image-id"
+    values = [var.ami_id]
+  }
+  filter {
+    name   = "state"
+    values = ["available"]
+  }
+}
+output "verified_ami" {
+  value = data.aws_ami.selected.id
+}
+```
+
+A plan fails if no accessible matching image exists. For an image owned by the current account use owners = ["self"]. Cross-account images must be shared with the execution account; encrypted snapshots may need KMS grants. Confirm with aws ec2 describe-images --image-ids AMI_ID --region REGION and aws sts get-caller-identity. Verify architecture compatibility with the selected instance type before deployment.
+
+> Coverage: 34 of 108 question groups. Remaining questions are pending.
