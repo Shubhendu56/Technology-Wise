@@ -74,4 +74,137 @@ Daily commands include kubectl get pods -A -o wide, describe pod NAME, logs NAME
 
 A pod is the smallest deployable Kubernetes object, containing one or more tightly coupled containers with shared network and volumes. It has an assigned node and usually a cluster IP. Pods are ephemeral; controllers recreate them when needed. Define resource requests, probes and security context; use a Service for stable access rather than relying on pod IPs.
 
-> Coverage: 18 of 191 question groups. Remaining questions pending.
+### Intermediate
+
+**1. What is the purpose of CNI?**
+
+CNI (Container Network Interface) defines how runtimes invoke networking plugins to attach and detach pod interfaces and allocate IP addresses. Plugins implement routing or overlays; some also enforce NetworkPolicy. On EKS, Amazon VPC CNI normally assigns VPC addresses to pods. Inspect `kubectl get ds -n kube-system`, CNI logs and node IP capacity when pod sandbox creation fails.
+
+**2. How do you implement Kubernetes network policies?**
+
+Use networking.k8s.io/v1 NetworkPolicy with a podSelector, policyTypes and allowed ingress/egress peers and ports. For example, select app=db and allow ingress from app=api on TCP 5432. Start with default deny (`podSelector: {}`, `policyTypes: [Ingress, Egress]`), then allow required DNS and dependencies. Policies are additive and require a supporting CNI. Test both allowed and denied flows.
+
+**3. How does Kubernetes service discovery work?**
+
+CoreDNS watches Services and EndpointSlices and resolves names such as `api.prod.svc.cluster.local`. A normal Service resolves to its virtual ClusterIP; a headless Service resolves to endpoint addresses. The service dataplane forwards connections to eligible endpoints. Diagnose using `kubectl get svc,endpointslice -n prod` and `nslookup api.prod.svc.cluster.local` from a diagnostic pod.
+
+**4. What are the roles of CoreDNS, kube-proxy and the scheduler? Explicitly compare CoreDNS and kube-proxy.**
+
+CoreDNS resolves DNS names; kube-proxy programs Service forwarding rules on nodes (or an alternative dataplane replaces it). The scheduler assigns unscheduled pods to nodes based on requests, constraints, affinity and scoring. It does not forward packets. Check `kubectl get pods -n kube-system` and `kubectl describe pod` for scheduling events; inspect DNS and service endpoints separately.
+
+**5. How do you verify that network policies are enforced by the cluster networking implementation?**
+
+Create test client pods with distinct labels and a server, verify connectivity before applying a policy, then test allowed and denied connections using `curl --connect-timeout 3` or `nc -vz -w 3`. Test both directions and cross-namespace cases, including DNS. Inspect CNI configuration and logs; API acceptance alone does not prove enforcement. Use new connections to avoid existing connection tracking effects.
+
+**6. Write microservice Deployment, Service and Ingress manifests.**
+
+Example (replace image and hostname with real values):
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: api}
+  template:
+    metadata:
+      labels: {app: api}
+    spec:
+      containers:
+      - name: api
+        image: nginx:1.28
+        ports:
+        - containerPort: 80
+        readinessProbe:
+          httpGet: {path: /, port: 80}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: {app: api}
+  ports:
+  - port: 80
+    targetPort: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: api.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: api
+            port: {number: 80}
+```
+
+Use an installed controller matching the class (nginx is illustrative, not a recommendation for new ingress-nginx installations). Run `kubectl apply --dry-run=server -f app.yaml`, apply, check rollout and endpoints, then test the configured hostname.
+
+**7. How do you implement canary deployments in Kubernetes? How do you route 10% of traffic to a canary and evaluate its health before promotion? Include real-time monitoring and rollback.**
+
+Run stable and canary Deployments with separate Services. Use a Gateway API HTTPRoute with backendRefs weights 90 and 10, or a mesh traffic split. Replica ratios alone do not guarantee request ratios. Monitor per-version error rate, p95 latency, saturation and business metrics in Prometheus/Grafana; compare against baseline over a defined sample window. Promote gradually only when thresholds pass. On failure set canary weight to zero and revert the Git change; verify stable traffic and preserve logs.
+
+**8. How is traffic load-balanced across multiple pods?**
+
+A Service selects pods by labels and EndpointSlices record eligible endpoints. kube-proxy or an alternative dataplane implements forwarding to backends, generally per connection rather than per HTTP request. Readiness removes unhealthy endpoints from normal routing. Session affinity and long-lived connections can skew distribution. Check `kubectl get endpointslice -l kubernetes.io/service-name=api` and test multiple fresh connections.
+
+**9. How do you isolate communication between namespaces using NetworkPolicy? How do you securely enable communication between pods in different namespaces?**
+
+Apply default-deny ingress and egress in each namespace. Allow selected source namespaces using namespaceSelector (for example `kubernetes.io/metadata.name: frontend`) combined with podSelector in the same peer to require both. Permit destination port and matching egress from the source namespace, plus DNS where required. Verify using temporary clients in authorized and unauthorized namespaces. NetworkPolicy is L3/L4; use mTLS or application authorization for identity.
+
+**10. How does pod-to-pod communication work? How do you troubleshoot communication failure between two healthy pods when logs and events show no errors? Explain internal traffic routing.**
+
+Pods communicate using routable pod IPs through CNI-managed interfaces and routes or overlays; Services add stable virtual addresses. Test DNS, direct pod IP and Service IP separately from the source pod using `curl`, `nslookup` and `ip route`. Inspect NetworkPolicies, EndpointSlices, target listener and ports, CNI logs, node routes, security groups and MTU. Compare same-node versus cross-node traffic to isolate overlay or routing failures. Healthy probes do not establish reachability from other pods.
+
+**11. What is a service mesh and how does it work?**
+
+A service mesh adds a traffic-management and security layer between workloads. A control plane distributes routing and identity configuration to a data plane (sidecar proxies or ambient/node-level components). Features include mTLS, traffic splitting, telemetry and authorization. For Istio inspect `istioctl proxy-status` for sidecar deployments and use request metrics. Account for proxy overhead, certificate rotation and failure modes.
+
+**12. What is Calico and how does it support Kubernetes networking?**
+
+Calico provides Kubernetes networking and policy enforcement, with routing options including BGP and overlays depending on configuration. It supports Kubernetes NetworkPolicy and additional Calico policy resources. Inspect `kubectl get pods -A` for Calico components and check IP pools, routes, encapsulation and policy selectors. Test allowed/denied flows rather than assuming installed components imply enforcement.
+
+**13. How do you install and configure an Ingress controller?**
+
+Select a supported controller compatible with the cluster and cloud, such as a Gateway API implementation or AWS Load Balancer Controller on EKS. Install its pinned Helm chart following provider prerequisites, including IAM where needed. Create the appropriate IngressClass and Ingress with matching class, backend Service and TLS. Verify controller logs, `kubectl get ingressclass,ingress -A`, load balancer health and DNS. Avoid new deployments of retired ingress-nginx.
+
+**14. Compare HTTP, TCP, exec and gRPC Kubernetes probes.**
+
+HTTP probes succeed on HTTP status 200–399; TCP probes test connection establishment; exec probes run a command and require exit code zero; gRPC probes use the gRPC health checking protocol. Readiness controls traffic eligibility, liveness can restart a container, startup delays the other probes until initialization succeeds. Use realistic thresholds and avoid liveness checks that fail solely because a remote dependency is unavailable.
+
+**15. How do reverse proxies, load balancers, DNS and ingress work together to expose a three-tier application? Trace the request to the application pod.**
+
+DNS resolves the public hostname to a load balancer. The load balancer forwards to the ingress controller or provider-managed ingress dataplane, which matches host/path, terminates or forwards TLS, and routes to the frontend Service or its endpoints. Frontend calls backend via internal Service DNS; backend connects to a private database endpoint. Restrict database exposure, configure health checks and trace requests with correlation IDs.
+
+**16. How do you troubleshoot a healthy running pod that receives no user traffic?**
+
+Check readiness and labels, `kubectl get svc,endpointslice`, Service port/targetPort and application bind address. Test pod IP then Service from a diagnostic pod. Inspect ingress class, rules, controller logs, DNS, TLS and load balancer target health. Check NetworkPolicy and cloud firewall/security groups. A Running pod is not necessarily Ready or reachable; isolate the first failing hop.
+
+**17. Compare Ingress resources and Ingress controllers. Define Kubernetes Ingress.**
+
+Ingress is a declarative API resource defining HTTP(S) host/path routing to Services. An Ingress controller watches those resources and implements the rules using proxies or cloud load balancers. Creating Ingress alone does not expose traffic without a compatible controller. Inspect `kubectl get ingressclass` and `kubectl describe ingress NAME`; Gateway API offers richer routing capabilities.
+
+**18. How do you configure TLS certificates in an Ingress manifest?**
+
+Create a TLS Secret in the Ingress namespace using `kubectl create secret tls api-tls --cert=tls.crt --key=tls.key -n prod`. Configure `spec.tls` with hosts `[api.example.com]` and `secretName: api-tls`, and a matching rule host. Use cert-manager or provider-managed certificates where supported. Verify certificate chain, SAN, expiry and SNI using `openssl s_client -connect api.example.com:443 -servername api.example.com`. Never commit private keys.
+
+**19. How do you evaluate alternatives to ingress-nginx when planning a migration?**
+
+Inventory ingress-nginx annotations, rewrites, authentication, TLS, TCP/UDP exposure, rate limits and observability. Compare supported alternatives such as Envoy Gateway, Traefik, HAProxy or cloud-native controllers against these requirements and Gateway API support. Test feature parity, performance and failure behavior in staging. Run parallel endpoints, shift DNS or traffic gradually, monitor errors and retain rollback until validation completes.
+
+**20. How do you design an Istio installation for a Kubernetes cluster?**
+
+Choose supported Istio release and deployment mode (sidecar or ambient) based on workload and feature needs. Install base CRDs and control plane using pinned Helm charts or istioctl, configure ingress gateways, namespace enrollment, resource sizing, HA and revision-based upgrades. Apply PeerAuthentication and AuthorizationPolicy gradually; configure telemetry and certificate lifecycle. Run `istioctl analyze`, inspect workload enrollment and test mTLS, routing, failover and rollback in staging.
+
+> Coverage: 38 of 191 question groups. Remaining questions pending.
