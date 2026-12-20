@@ -757,4 +757,121 @@ resource "aws_instance" "web" {
 
 For Ubuntu, bootstrap.sh could contain a shebang, set -eu, apt-get update, apt-get install -y nginx and systemctl enable --now nginx. Package installation requires working outbound connectivity. Check sudo cloud-init status --long, /var/log/cloud-init-output.log and systemctl status nginx. Terraform apply success does not prove the bootstrap succeeded. Updating user data does not guarantee cloud-init reruns; use an immutable replacement strategy when required (user_data_replace_on_change = true). Prefer user data or baked images for repeatable initialization and avoid storing secrets in either mechanism.
 
-> Coverage: 45 of 108 question groups. Remaining questions are pending.
+
+**31. Write Terraform configuration to deploy an AWS Lambda function.**
+
+Lambda requires a deployment package, execution role trusted by Lambda, and function configuration. This example uses a ZIP containing handler.py with a function named main. Configure the AWS provider and archive provider in the root module and authenticate using a deployment role.
+
+```hcl
+data "archive_file" "app" {
+  type        = "zip"
+  source_file = "${path.module}/handler.py"
+  output_path = "${path.module}/function.zip"
+}
+resource "aws_iam_role" "lambda" {
+  name = "demo-lambda-execution"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action = "sts:AssumeRole"
+    }]
+  })
+}
+resource "aws_iam_role_policy_attachment" "logs" {
+  role       = aws_iam_role.lambda.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+resource "aws_lambda_function" "app" {
+  function_name    = "demo-handler"
+  role             = aws_iam_role.lambda.arn
+  runtime          = "python3.12"
+  handler          = "handler.main"
+  filename         = data.archive_file.app.output_path
+  source_code_hash = data.archive_file.app.output_base64sha256
+  timeout          = 10
+  depends_on       = [aws_iam_role_policy_attachment.logs]
+}
+```
+
+```python
+def main(event, context):
+    return {"statusCode": 200, "body": "Hello from Lambda"}
+```
+
+Run terraform init, validate, plan and apply. Test with `aws lambda invoke --function-name demo-handler response.json` and inspect response.json and `aws logs tail /aws/lambda/demo-handler`. The hash triggers code updates when the package changes. For dependencies, build a ZIP containing the libraries for the selected runtime and architecture. For production, use versioned artifacts, scoped execution permissions, log retention, alarms and aliases for controlled rollout. AccessDenied can indicate missing iam:PassRole for the deploying identity; Runtime.ImportModuleError usually means the handler or package layout is wrong.
+
+**32. How do you generate Terraform configuration for existing Azure resources?**
+
+For existing Azure resources, use Terraform import blocks and configuration generation (Terraform 1.5 or later). Import associates an existing resource ID with a Terraform address; it does not create the resource. Start with an isolated state and configure the AzureRM provider, including features {} and the subscription ID if required by the selected provider version.
+
+```hcl
+import {
+  to = azurerm_resource_group.existing
+  id = "/subscriptions/SUBSCRIPTION_ID/resourceGroups/rg-prod"
+}
+```
+
+Authenticate using az login or workload identity, confirm the subscription with az account show, then run:
+
+```bash
+terraform init
+terraform plan -generate-config-out=generated.tf
+```
+
+The output file must not already exist. Review generated attributes, remove conflicting or unnecessary arguments, parameterize values and check for replacement or deletion actions. Run terraform validate and terraform plan -out=import.tfplan; apply the reviewed plan to record the import. Verify with terraform state show azurerm_resource_group.existing and a fresh plan. Import each separately managed resource using its own Azure resource ID. Azure Export for Terraform (aztfexport) can help discover and export groups of resources, but review its output and state carefully before integrating into existing infrastructure. Never import the same resource into multiple active states. If a plan proposes replacement, compare immutable attributes and provider defaults before applying.
+
+**33. Write Terraform configuration for an S3 lifecycle rule that expires objects after seven days; explain why this does not delete the bucket itself.**
+
+Configure an S3 lifecycle policy separately from the bucket. This example assumes a globally unique bucket name supplied as a string variable.
+
+```hcl
+resource "aws_s3_bucket" "logs" {
+  bucket = var.bucket_name
+}
+resource "aws_s3_bucket_lifecycle_configuration" "logs" {
+  bucket = aws_s3_bucket.logs.id
+  rule {
+    id     = "expire-after-seven-days"
+    status = "Enabled"
+    filter {}
+    expiration {
+      days = 7
+    }
+  }
+}
+```
+
+The empty filter applies to all objects. Use filter { prefix = "temporary/" } to limit scope. S3 evaluates object age and performs expiration asynchronously; deletion is not guaranteed at the exact seven-day timestamp. In a versioned bucket, expiration generally adds a delete marker rather than permanently deleting previous versions. Configure noncurrent_version_expiration separately if retention policy permits. Object Lock and replication status can affect deletion eligibility. Check the deployed policy using `aws s3api get-bucket-lifecycle-configuration --bucket BUCKET_NAME`. The rule operates on objects, not the bucket resource itself; bucket deletion is a separate API action and generally requires an empty bucket. Avoid applying this rule to Terraform state or compliance archives without an approved retention policy.
+
+**34. Can the same Terraform configuration provision resources across different cloud providers?**
+
+Yes. Terraform Core builds a single dependency graph while provider plugins communicate with their respective cloud APIs. Declare each provider and authenticate independently; credentials for AWS do not grant access to Azure.
+
+```hcl
+terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws" }
+    azurerm = { source = "hashicorp/azurerm" }
+  }
+}
+provider "aws" {
+  region = "ap-south-1"
+}
+provider "azurerm" {
+  features {}
+  subscription_id = var.azure_subscription_id
+}
+resource "aws_s3_bucket" "artifacts" {
+  bucket = var.bucket_name
+}
+resource "azurerm_resource_group" "app" {
+  name     = "rg-app"
+  location = "Central India"
+}
+```
+
+Declare both input variables as strings and supply values through approved environment-specific configuration. Run init to install both plugins, then plan and apply. Terraform can pass outputs between providers, but it does not automatically configure cross-cloud network connectivity or identity federation. A failed Azure operation does not roll back a successful AWS operation; inspect state and replan after fixing the failure. For production, separate states by cloud, environment and ownership where independent lifecycles reduce blast radius; use explicit output contracts to integrate them. Pin tested provider versions and commit the dependency lock file.
+
+> Coverage: 49 of 108 question groups. Remaining questions are pending.
