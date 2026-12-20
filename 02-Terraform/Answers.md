@@ -680,4 +680,81 @@ resource "aws_instance" "admin" {
 
 Use the actual approved corporate/VPN egress CIDR, ideally a /32 for a single fixed IPv4 address. The validation is a basic guard, not an organizational allowlist; enforce the latter through policy-as-code. The key pair must already exist in the selected region. Connect over a reachable private network or a deliberately configured public subnet and public IP. Security groups are stateful, so SSH response traffic is allowed without a separate outbound rule. Check route tables, NACLs, instance status, correct username and private key permissions if SSH times out or authentication fails. Prefer Systems Manager Session Manager where feasible to eliminate inbound SSH.
 
-> Coverage: 42 of 108 question groups. Remaining questions are pending.
+**28. Explain local-exec, remote-exec and file provisioners and when to avoid them.**
+
+Provisioners execute imperative actions during resource lifecycle operations. local-exec runs on the Terraform runner; remote-exec runs commands on a remote machine via SSH or WinRM; file copies a local file or inline content to a remote machine. They are not providers and Terraform cannot model their side effects reliably.
+
+Example inside an existing aws_instance resource (assumes a reachable Linux host, an existing key pair and a trusted SSH host key):
+
+```hcl
+connection {
+  type        = "ssh"
+  host        = self.private_ip
+  user        = "ubuntu"
+  private_key = file(var.private_key_path)
+  host_key    = var.trusted_host_key
+}
+provisioner "file" {
+  source      = "setup.sh"
+  destination = "/tmp/setup.sh"
+}
+provisioner "remote-exec" {
+  inline = ["chmod 700 /tmp/setup.sh", "/tmp/setup.sh"]
+}
+provisioner "local-exec" {
+  command = "echo Instance provisioned"
+}
+```
+
+The runner must have network access to the private IP; the remote user must have permission to write and execute the script. A failed creation-time provisioner normally marks the resource tainted, potentially causing replacement on the next apply. Avoid on_failure = continue unless failure is genuinely acceptable. Provisioners do not automatically rerun when a script changes. Prefer cloud-init, baked AMIs, Ansible or managed configuration services. Never print secrets in local-exec or pass untrusted values into shell commands. For troubleshooting, check SSH routing, host key, username, script exit status and runner logs.
+
+**29. Write Terraform configuration for EC2 with an attached EBS volume.**
+
+Use a separate EBS volume when its lifecycle should be independent of the instance. The following assumes an existing AWS provider, subnet, AMI and security group.
+
+```hcl
+resource "aws_instance" "app" {
+  ami                    = var.ami
+  instance_type          = "t3.micro"
+  subnet_id              = var.subnet_id
+  vpc_security_group_ids = [var.security_group_id]
+}
+resource "aws_ebs_volume" "data" {
+  availability_zone = aws_instance.app.availability_zone
+  size              = 20
+  type              = "gp3"
+  encrypted         = true
+  tags = { Name = "app-data" }
+}
+resource "aws_volume_attachment" "data" {
+  device_name = "/dev/sdf"
+  volume_id   = aws_ebs_volume.data.id
+  instance_id = aws_instance.app.id
+}
+```
+
+Declare the referenced variables as strings. The reference to the instance AZ ensures the volume is created in the same availability zone; EBS cannot attach across AZs. After applying, use lsblk -f to identify the actual device (Nitro instances expose NVMe names). On a confirmed new blank disk only, create a filesystem with sudo mkfs.ext4 /dev/DEVICE, then mount it at /data and configure /etc/fstab using its filesystem UUID. Never format an existing data volume. Back up using snapshots, unmount before detaching, and avoid managing the same non-root disk through both ebs_block_device and aws_volume_attachment. A separate volume is still destroyed if its Terraform resource is destroyed; consider prevent_destroy and backups for critical data.
+
+**30. Compare EC2 user data and Terraform remote-exec provisioners.**
+
+EC2 user data is passed to the instance at launch and typically executed by cloud-init on first boot. Terraform remote-exec connects from the runner to the instance after creation and runs commands over SSH or WinRM.
+
+| Aspect | User data | remote-exec |
+|---|---|---|
+| Execution | Inside instance during boot | Terraform runner initiates connection |
+| Connectivity | No inbound SSH needed | Requires reachable SSH/WinRM |
+| Failure visibility | Inspect cloud-init logs | Provisioner failure can fail apply |
+| Scaling | Works with launch templates and Auto Scaling | Not automatically applied to ASG-created instances |
+
+```hcl
+resource "aws_instance" "web" {
+  ami           = var.ami
+  instance_type = "t3.micro"
+  subnet_id     = var.subnet_id
+  user_data     = file("${path.module}/bootstrap.sh")
+}
+```
+
+For Ubuntu, bootstrap.sh could contain a shebang, set -eu, apt-get update, apt-get install -y nginx and systemctl enable --now nginx. Package installation requires working outbound connectivity. Check sudo cloud-init status --long, /var/log/cloud-init-output.log and systemctl status nginx. Terraform apply success does not prove the bootstrap succeeded. Updating user data does not guarantee cloud-init reruns; use an immutable replacement strategy when required (user_data_replace_on_change = true). Prefer user data or baked images for repeatable initialization and avoid storing secrets in either mechanism.
+
+> Coverage: 45 of 108 question groups. Remaining questions are pending.
