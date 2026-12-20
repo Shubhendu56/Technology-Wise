@@ -445,4 +445,239 @@ resource "aws_instance" "west" {
 
 AMI and subnet IDs must belong to their respective regions. For a child module use providers = { aws = aws.west } to map its default provider. Provider aliases are static references, not dynamically selected strings in for_each. For many regions consider separate root configurations and state files to limit blast radius. Verify account and region with AWS CLI and inspect the plan before applying.
 
-> Coverage: 39 of 108 question groups. Remaining questions are pending.
+**25. Write Terraform code to create a VPC, subnet, EC2 and S3 bucket. Variant: create a VPC and attach a public or private subnet.**
+
+The following AWS provider example creates a public subnet and a private S3 bucket. Supply a valid regional AMI and globally unique bucket name. No inbound access is granted by the instance security group.
+
+```hcl
+provider "aws" {
+  region = "ap-south-1"
+}
+variable "ami" {
+  type = string
+}
+variable "bucket_name" {
+  type = string
+}
+resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+  enable_dns_support = true
+  enable_dns_hostnames = true
+}
+resource "aws_subnet" "public" {
+  vpc_id = aws_vpc.main.id
+  cidr_block = "10.0.1.0/24"
+  map_public_ip_on_launch = true
+}
+resource "aws_internet_gateway" "main" {
+  vpc_id = aws_vpc.main.id
+}
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.main.id
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.main.id
+  }
+}
+resource "aws_route_table_association" "public" {
+  subnet_id = aws_subnet.public.id
+  route_table_id = aws_route_table.public.id
+}
+resource "aws_security_group" "instance" {
+  vpc_id = aws_vpc.main.id
+}
+resource "aws_instance" "app" {
+  ami = var.ami
+  instance_type = "t3.micro"
+  subnet_id = aws_subnet.public.id
+  vpc_security_group_ids = [aws_security_group.instance.id]
+  metadata_options {
+    http_tokens = "required"
+  }
+  root_block_device {
+    encrypted = true
+  }
+}
+resource "aws_s3_bucket" "app" {
+  bucket = var.bucket_name
+}
+resource "aws_s3_bucket_public_access_block" "app" {
+  bucket = aws_s3_bucket.app.id
+  block_public_acls = true
+  block_public_policy = true
+  ignore_public_acls = true
+  restrict_public_buckets = true
+}
+```
+
+For a private subnet, create another aws_subnet with CIDR 10.0.2.0/24 and map_public_ip_on_launch = false, associate a separate route table without a direct internet gateway route, and place the instance there. Add a NAT gateway only if outbound internet access is needed; an S3 gateway endpoint can provide private S3 connectivity. Grant bucket access through a narrowly scoped EC2 IAM role if required. The example security group intentionally has no egress; add specific outbound rules for the workload. Run terraform init, fmt, validate, plan and apply after reviewing costs. Diagnose invalid AMIs by checking region and architecture, and bucket conflicts by choosing another globally unique name.
+
+**26. Provision an Azure VNet, tiered subnets, NICs, VMs, Bastion and load balancer using Terraform. Include VM authentication, public IPs where required, and correct NIC-to-subnet associations.**
+
+Use an AzureRM 4.x provider with subscription ID supplied through ARM_SUBSCRIPTION_ID and authenticated Azure CLI or workload identity. This example uses private Linux VMs, public Standard Bastion and public Standard load balancer. Supply an SSH public key through var.ssh_public_key.
+
+```hcl
+provider "azurerm" {
+  features {}
+}
+variable "ssh_public_key" {
+  type = string
+}
+resource "azurerm_resource_group" "main" {
+  name = "rg-demo"
+  location = "Central India"
+}
+resource "azurerm_virtual_network" "main" {
+  name = "vnet-demo"
+  location = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  address_space = ["10.10.0.0/16"]
+}
+resource "azurerm_subnet" "tier" {
+  for_each = { web = "10.10.1.0/24", app = "10.10.2.0/24", db = "10.10.3.0/24", AzureBastionSubnet = "10.10.4.0/26" }
+  name = each.key
+  resource_group_name = azurerm_resource_group.main.name
+  virtual_network_name = azurerm_virtual_network.main.name
+  address_prefixes = [each.value]
+}
+resource "azurerm_network_interface" "vm" {
+  for_each = toset(["web", "app", "db"])
+  name = "nic-${each.key}"
+  location = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  ip_configuration {
+    name = "primary"
+    subnet_id = azurerm_subnet.tier[each.key].id
+    private_ip_address_allocation = "Dynamic"
+  }
+}
+resource "azurerm_linux_virtual_machine" "vm" {
+  for_each = azurerm_network_interface.vm
+  name = "vm-${each.key}"
+  resource_group_name = azurerm_resource_group.main.name
+  location = azurerm_resource_group.main.location
+  size = "Standard_B2s"
+  admin_username = "azureuser"
+  disable_password_authentication = true
+  network_interface_ids = [each.value.id]
+  admin_ssh_key {
+    username = "azureuser"
+    public_key = var.ssh_public_key
+  }
+  os_disk {
+    caching = "ReadWrite"
+    storage_account_type = "Standard_LRS"
+  }
+  source_image_reference {
+    publisher = "Canonical"
+    offer = "0001-com-ubuntu-server-jammy"
+    sku = "22_04-lts-gen2"
+    version = "latest"
+  }
+}
+resource "azurerm_public_ip" "edge" {
+  for_each = toset(["bastion", "lb"])
+  name = "pip-${each.key}"
+  location = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  allocation_method = "Static"
+  sku = "Standard"
+}
+resource "azurerm_bastion_host" "main" {
+  name = "bastion-demo"
+  location = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  sku = "Standard"
+  ip_configuration {
+    name = "primary"
+    subnet_id = azurerm_subnet.tier["AzureBastionSubnet"].id
+    public_ip_address_id = azurerm_public_ip.edge["bastion"].id
+  }
+}
+resource "azurerm_lb" "web" {
+  name = "lb-web"
+  location = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  sku = "Standard"
+  frontend_ip_configuration {
+    name = "public"
+    public_ip_address_id = azurerm_public_ip.edge["lb"].id
+  }
+}
+resource "azurerm_lb_backend_address_pool" "web" {
+  name = "web"
+  loadbalancer_id = azurerm_lb.web.id
+}
+resource "azurerm_network_interface_backend_address_pool_association" "web" {
+  network_interface_id = azurerm_network_interface.vm["web"].id
+  ip_configuration_name = "primary"
+  backend_address_pool_id = azurerm_lb_backend_address_pool.web.id
+}
+resource "azurerm_lb_probe" "web" {
+  name = "http"
+  loadbalancer_id = azurerm_lb.web.id
+  protocol = "Tcp"
+  port = 80
+}
+resource "azurerm_lb_rule" "web" {
+  name = "http"
+  loadbalancer_id = azurerm_lb.web.id
+  protocol = "Tcp"
+  frontend_port = 80
+  backend_port = 80
+  frontend_ip_configuration_name = "public"
+  backend_address_pool_ids = [azurerm_lb_backend_address_pool.web.id]
+  probe_id = azurerm_lb_probe.web.id
+}
+```
+
+This is the infrastructure skeleton, not a production-ready deployment: install a web service listening on port 80, add subnet NSGs allowing approved client traffic and AzureLoadBalancer probes to the web tier, allow SSH from Bastion's subnet only, and restrict app/database traffic to their upstream tiers. Configure explicit outbound connectivity (for example NAT Gateway) if package installation requires internet access. Add multiple web VMs for availability. Bastion requires its reserved subnet name and appropriate size; if a Bastion NSG is used, follow Azure's required rules. Verify NIC associations and probe health, check VM size quota and regional SKU availability, and review Bastion and public IP costs before applying.
+
+**27. Write Terraform code for an EC2 instance with SSH access restricted to an approved CIDR.**
+
+```hcl
+variable "approved_cidr" {
+  type = string
+  validation {
+    condition = can(cidrnetmask(var.approved_cidr)) && var.approved_cidr != "0.0.0.0/0"
+    error_message = "Supply an approved IPv4 CIDR, not the entire internet."
+  }
+}
+variable "vpc_id" {
+  type = string
+}
+variable "subnet_id" {
+  type = string
+}
+variable "ami" {
+  type = string
+}
+variable "key_name" {
+  type = string
+}
+resource "aws_security_group" "ssh" {
+  name = "restricted-ssh"
+  vpc_id = var.vpc_id
+}
+resource "aws_vpc_security_group_ingress_rule" "ssh" {
+  security_group_id = aws_security_group.ssh.id
+  cidr_ipv4 = var.approved_cidr
+  ip_protocol = "tcp"
+  from_port = 22
+  to_port = 22
+}
+resource "aws_instance" "admin" {
+  ami = var.ami
+  instance_type = "t3.micro"
+  subnet_id = var.subnet_id
+  key_name = var.key_name
+  vpc_security_group_ids = [aws_security_group.ssh.id]
+  metadata_options {
+    http_tokens = "required"
+  }
+}
+```
+
+Use the actual approved corporate/VPN egress CIDR, ideally a /32 for a single fixed IPv4 address. The validation is a basic guard, not an organizational allowlist; enforce the latter through policy-as-code. The key pair must already exist in the selected region. Connect over a reachable private network or a deliberately configured public subnet and public IP. Security groups are stateful, so SSH response traffic is allowed without a separate outbound rule. Check route tables, NACLs, instance status, correct username and private key permissions if SSH times out or authentication fails. Prefer Systems Manager Session Manager where feasible to eliminate inbound SSH.
+
+> Coverage: 42 of 108 question groups. Remaining questions are pending.
