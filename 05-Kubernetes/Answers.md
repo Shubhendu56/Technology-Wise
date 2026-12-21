@@ -314,4 +314,107 @@ EBS volumes are AZ-scoped and ordinarily provide single-node read-write access i
 
 etcd is a distributed, strongly consistent key-value store using Raft consensus. Kubernetes persists API object state there, including configuration and Secrets (which require appropriate encryption-at-rest configuration). A majority of members is required for consensus; disk latency and network latency affect writes. Monitor quorum, database size and fsync latency, and maintain tested snapshots for self-managed clusters.
 
-> Coverage: 58 of 191 question groups. Remaining questions pending.
+**41. How do you deploy MongoDB on EKS with persistent storage and availability?**
+
+Use a supported MongoDB operator or StatefulSet with three replica-set members, a headless Service for stable DNS, and one PVC per member. On EKS install the EBS CSI driver with appropriate IAM permissions and a gp3 StorageClass using WaitForFirstConsumer. Spread members across availability zones using topology spread constraints; EBS volumes are zonal, so replication rather than shared disks provides availability. Configure authentication, TLS, backups and restore tests. Verify `kubectl get sts,pvc,pods -o wide` and `rs.status()` in mongosh. A PDB with minAvailable: 2 protects against voluntary disruptions, not all failures.
+
+**42. What are node affinity and pod affinity? Include node anti-affinity.**
+
+Node affinity selects nodes by labels: requiredDuringSchedulingIgnoredDuringExecution is mandatory, preferred is a scoring preference. Node anti-affinity is expressed through operators NotIn or DoesNotExist. Pod affinity selects topology domains containing matching pods; pod anti-affinity separates them, for example across kubernetes.io/hostname. Use `kubectl label node NODE workload=compute` and a node affinity matchExpressions entry with key workload, operator In, values [compute]. Inspect scheduler events if constraints cannot be satisfied.
+
+**43. Explain taints and tolerations. Explain why workers are tainted and how to prevent scheduling on a selected node.**
+
+Taints repel pods unless they have matching tolerations. NoSchedule blocks new placement, PreferNoSchedule is soft, NoExecute can also evict existing pods. Dedicated GPU or system nodes are often tainted to reserve capacity. Run `kubectl taint nodes NODE dedicated=gpu:NoSchedule`; authorized pods need a matching toleration. Tolerations permit but do not force placement; combine with affinity. For maintenance use `kubectl cordon NODE` and carefully drain if eviction is needed.
+
+**44. Explain HPA and Cluster Autoscaler. Explain how to configure Cluster Autoscaler.**
+
+HPA changes workload replica count using metrics; Cluster Autoscaler changes node-group size when pods are unschedulable or nodes can safely be removed. On EKS install a version-compatible Cluster Autoscaler with scoped IAM, configure ASG discovery tags and min/max capacity, and ensure node groups represent scheduling constraints. Inspect `kubectl logs -n kube-system deployment/cluster-autoscaler` and pending pod events. HPA requires metrics APIs and relevant resource requests. Avoid conflicting node autoscalers managing the same capacity.
+
+**45. How do you limit resource usage at namespace level? Include storage quotas for five application teams.**
+
+Use ResourceQuota per namespace to cap aggregate requests, limits, PVC counts and requested storage; use LimitRange for per-container defaults and bounds. For five teams create five namespaces, each with its own quota, e.g. `kubectl create quota team-quota --hard=requests.cpu=10,requests.memory=20Gi,requests.storage=100Gi,persistentvolumeclaims=10 -n team-a`. Repeat with approved budgets for each team. StorageClass-specific quota keys can constrain premium storage. Inspect `kubectl describe quota -n team-a`; quotas do not reserve physical capacity.
+
+**46. How do you troubleshoot an HPA that suddenly stops scaling?**
+
+Run `kubectl describe hpa NAME` and inspect ScalingActive, AbleToScale and ScalingLimited conditions. Check `kubectl top pods`, metrics API availability, adapter logs, target scale subresource, CPU/memory requests and min/max replicas. Missing metrics, changed selectors, stabilization windows or maxReplicas can prevent scaling. If replicas increase but remain Pending, inspect scheduling events and node capacity. Restore metrics or correct configuration through Git and validate with controlled load.
+
+**47. How do you identify and safely remove orphaned Kubernetes resources?**
+
+Inventory objects using `kubectl get all -A` plus PVCs, Secrets, ConfigMaps, RBAC and custom resources (get all is incomplete). Check ownerReferences, labels, Helm releases, GitOps ownership, Service selectors and workload references. Confirm with owners and inspect finalizers and storage reclaim policy. Export manifests securely, back up data, use `kubectl delete TYPE NAME -n NS --dry-run=server` before approved deletion. Never assume an unowned resource is unused; do not strip finalizers blindly.
+
+**48. Which metrics can trigger HPA scaling?**
+
+HPA supports Resource metrics (CPU/memory), ContainerResource metrics, Pods metrics (per-pod custom metrics), Object metrics and External metrics such as queue depth. Resource utilization is relative to requests; raw average values are also possible. Custom/external metrics require an adapter exposing the corresponding API. With multiple metrics HPA generally chooses the largest proposed replica count, subject to bounds and scaling behavior.
+
+**49. Can workloads run on a Kubernetes control plane node, and what controls scheduling? Why are application pods normally not scheduled on control-plane nodes?**
+
+Yes on self-managed clusters if the node is schedulable and the pod tolerates control-plane taints, commonly node-role.kubernetes.io/control-plane:NoSchedule. Application pods are normally excluded to protect API server, scheduler and etcd from resource contention and security exposure. Inspect `kubectl describe node NODE` for taints. Managed EKS control-plane machines are not customer worker nodes and cannot host ordinary customer pods.
+
+**50. On a node with 8 vCPU and 32 GB RAM, how many pods requesting 2 vCPU and 10 GB RAM each can be scheduled, assuming no other reservations and a maximum of four replicas?**
+
+CPU allows floor(8/2)=4 pods; memory allows floor(32/10)=3 pods; replica cap is four. Therefore only three pods fit, leaving 2 vCPU and 2 GB RAM. In real clusters use node allocatable rather than capacity, account for existing requests, pod overhead and other scheduling constraints. The fourth pod would remain Pending with insufficient memory.
+
+**51. When should you use Vertical Pod Autoscaler?**
+
+Use VPA for workloads whose resource requests are poorly sized or vary over time, especially when replica scaling is not the primary solution. Install VPA components and start with recommendation-only mode (updateMode: Off). Review recommended CPU/memory requests and apply changes deliberately. Automatic updates may recreate pods depending on mode and platform support; consider PDBs. Avoid HPA and VPA controlling the same CPU/memory utilization signal without careful design.
+
+**52. Write an HPA manifest and explain its prerequisites.**
+
+Example autoscaling/v2 manifest:
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+```
+
+Install Metrics Server or equivalent resource metrics provider, set CPU requests on containers, and ensure target supports scaling. Apply and inspect `kubectl get hpa -w` and `kubectl describe hpa api`. Test with controlled load.
+
+**53. How do you schedule recurring workloads using Kubernetes CronJobs?**
+
+Use batch/v1 CronJob with `schedule: '0 2 * * *'`, `timeZone: Etc/UTC`, concurrencyPolicy: Forbid, and jobTemplate containing a pod template with restartPolicy: Never or OnFailure. Set startingDeadlineSeconds, job history limits and backoffLimit as appropriate. Make tasks idempotent because duplicate or missed execution is possible. Test `kubectl create job --from=cronjob/backup backup-test` and inspect job logs.
+
+**54. What is CPU throttling in Kubernetes and how do you identify it?**
+
+CPU throttling occurs when a container exhausts its CPU quota within a scheduling period; it can occur even when node CPU is idle. Inspect Prometheus rates of container_cpu_cfs_throttled_periods_total and container_cpu_cfs_periods_total where exposed, plus latency and CPU usage. On cgroup v2 inspect cpu.stat (nr_throttled, throttled_usec). Tune requests and limits based on load tests; do not remove limits indiscriminately in shared environments.
+
+**55. How does Karpenter provision and consolidate worker nodes based on workload requirements? How do you provision Karpenter and configure node pools and resource constraints?**
+
+Karpenter watches unschedulable pods and selects suitable capacity based on requests, affinity, topology and NodePool constraints. On EKS install a compatible Karpenter release with controller IAM, node IAM, subnet/security-group discovery and interruption handling. Define a karpenter.sh/v1 NodePool referencing an EC2NodeClass, specify allowed instance categories, architectures, capacity types and resource limits. Configure disruption consolidation policy and budgets. Inspect `kubectl get nodepool,nodeclaim` and controller logs. Validate provisioning and disruption with test workloads; protect critical stateful services.
+
+**56. How do you troubleshoot scheduling failure due to insufficient memory?**
+
+Use `kubectl describe pod NAME` to confirm FailedScheduling and insufficient memory. Compare pod requests (including init containers and overhead) with node allocatable and allocated requests using `kubectl describe node`. Check affinity, taints and fragmentation; total cluster free memory does not guarantee one suitable node. Right-size requests using measured usage or add suitable capacity via autoscaler. Do not simply lower requests below safe workload needs.
+
+**57. How do you migrate workloads between GKE node pools safely?**
+
+Create a new GKE node pool with compatible labels, taints, machine type, zones and sufficient capacity. Verify workloads, PDBs, storage topology and affinity. Cordon old nodes and drain one at a time using `kubectl drain NODE --ignore-daemonsets` (review local data before allowing its deletion). Monitor readiness, endpoints and error rates; retain old pool for rollback until validated. Delete old pool only after workloads and dependencies are confirmed migrated.
+
+**58. Explain Kubernetes Guaranteed, Burstable and BestEffort QoS classes.**
+
+Guaranteed requires every container to have CPU and memory requests and limits with each request equal to its corresponding limit. BestEffort has no CPU or memory requests/limits on any container; Burstable is everything between. QoS influences eviction under node pressure, alongside priority and usage relative to requests. Inspect `kubectl get pod NAME -o jsonpath='{.status.qosClass}'`. Guaranteed is not immunity from OOM or eviction.
+
+**59. What is a PodDisruptionBudget?**
+
+A PDB limits voluntary disruptions through the eviction API, using minAvailable or maxUnavailable and a selector. Example `kubectl create pdb api-pdb --selector=app=api --min-available=2` for three replicas. Inspect `kubectl get pdb` before draining. PDBs do not prevent node crashes or direct pod deletion, and overly restrictive budgets can block maintenance. Deployment rollout availability is separately controlled by its strategy.
+
+**60. Explain Helm chart folder structure. Describe chart contents and integration in your project. Define Helm chart.**
+
+A Helm chart packages Kubernetes manifests and configuration. Chart.yaml contains metadata and dependencies; values.yaml defaults; templates/ rendered manifests and helpers; charts/ dependencies; crds/ optional CRDs; .helmignore excludes files. Typical integration: CI builds image, updates environment values or image tag, runs `helm lint` and `helm template`, then GitOps reconciles the chart or CI runs `helm upgrade --install api ./chart -f values-prod.yaml --atomic --wait`. Keep secrets outside plaintext values and pin dependencies. This is an illustrative project workflow, not a claim of personal experience.
+
+> Coverage: 78 of 191 question groups. Remaining questions pending.
