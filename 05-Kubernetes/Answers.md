@@ -207,4 +207,111 @@ Inventory ingress-nginx annotations, rewrites, authentication, TLS, TCP/UDP expo
 
 Choose supported Istio release and deployment mode (sidecar or ambient) based on workload and feature needs. Install base CRDs and control plane using pinned Helm charts or istioctl, configure ingress gateways, namespace enrollment, resource sizing, HA and revision-based upgrades. Apply PeerAuthentication and AuthorizationPolicy gradually; configure telemetry and certificate lifecycle. Run `istioctl analyze`, inspect workload enrollment and test mTLS, routing, failover and rollback in staging.
 
-> Coverage: 38 of 191 question groups. Remaining questions pending.
+
+**21. Write a one-replica httpd:alpine Deployment with an exec readiness probe running stat /tmp/ready, initial delay 10 seconds and period 5 seconds.**
+
+Use an apps/v1 Deployment with matching selector and template labels. The readiness probe runs inside the container; the file must actually exist before the pod receives Service traffic.
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: httpd
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: httpd
+  template:
+    metadata:
+      labels:
+        app: httpd
+    spec:
+      containers:
+      - name: httpd
+        image: httpd:alpine
+        readinessProbe:
+          exec:
+            command: [stat, /tmp/ready]
+          initialDelaySeconds: 10
+          periodSeconds: 5
+```
+Apply with `kubectl apply -f httpd.yaml`. For a demonstration only, run `kubectl exec deploy/httpd -- touch /tmp/ready`; production initialization should create the marker only when ready. Inspect `kubectl describe pod -l app=httpd`.
+
+**22. When is Istio justified compared with simpler alternatives?**
+
+Istio is justified when many independently deployed services need consistent workload identity, mutual TLS, authorization, traffic splitting and cross-service telemetry. For a small application, a Gateway controller, NetworkPolicy and application metrics may be enough. Compare operational staffing, proxy latency, memory overhead, certificate lifecycle and upgrade complexity. Pilot on representative traffic and measure p99 latency and error rates before broad adoption.
+
+**23. Compare Calico and AWS VPC CNI, including pod IP allocation and CIDR usage.**
+
+Calico supports multiple IPAM and routing modes, including allocating addresses from configured pod IP pools with BGP or encapsulation. AWS VPC CNI normally allocates VPC subnet addresses to pods through ENIs (or delegated prefixes), making pods directly routable in the VPC. Subnet IP availability and instance ENI limits matter on EKS. Calico can also be used for policy with AWS VPC CNI networking. Inspect `kubectl get pods -n kube-system` and VPC subnet available IP counts; avoid overlapping CIDRs and conflicting policy engines.
+
+**24. Compare Kubernetes Ingress and Gateway API.**
+
+Ingress defines HTTP(S) host/path rules with controller-specific annotations for advanced features. Gateway API separates infrastructure ownership (GatewayClass), listener configuration (Gateway), and application routing (HTTPRoute and other supported route kinds). HTTPRoute supports weighted backends and explicit attachment rules. Install a compatible implementation and CRDs, then inspect `kubectl get gateway,httproute -A` and Accepted/ResolvedRefs conditions. Cross-namespace backend references generally require ReferenceGrant.
+
+**25. Compare stateful and stateless workloads and explain how stateless applications manage data.**
+
+Stateless replicas are interchangeable and should not depend on local durable files or in-memory sessions. Store durable records in a database or object store and shared sessions in an external store or signed tokens. Stateful workloads require durable identity or storage, often using StatefulSets and PVCs. A stateless API can still modify persistent business data; the distinction is where state lives. Test by deleting an API pod and verifying session/data continuity.
+
+**26. What is the Container Storage Interface (CSI)?**
+
+CSI is a standardized interface between container orchestrators and storage drivers. Controller components handle provisioning and attachment; node components stage and mount volumes. On EKS, the EBS CSI driver provisions EBS volumes using appropriate AWS IAM permissions. Inspect `kubectl get csidrivers,storageclass` and PVC events; check driver controller/node logs for provisioning or mount failures.
+
+**27. Compare static and dynamic persistent storage provisioning.**
+
+Static provisioning means an administrator creates a PV pointing to existing storage, and a matching PVC binds to it. Dynamic provisioning creates storage on demand through the StorageClass provisioner when a PVC is submitted. Match capacity, access modes, class and topology. Inspect `kubectl get pv,pvc -A` and reclaimPolicy; Retain requires manual cleanup while Delete generally removes dynamically provisioned backing storage.
+
+**28. What name does a replacement StatefulSet pod receive when mongo-0 fails?**
+
+A StatefulSet recreates the failed ordinal as `mongo-0`, typically with the same PVC and stable DNS identity through its governing headless Service. Its pod UID and IP may change. Check `kubectl get pod mongo-0 -o wide` and `kubectl get pvc`. The controller must establish that the previous pod is gone before safely replacing it; avoid force deletion on an unreachable node without fencing.
+
+**29. How does automatic persistent volume expansion work?**
+
+Set `allowVolumeExpansion: true` on a StorageClass whose CSI driver supports expansion. Increase the PVC request, e.g. `kubectl patch pvc data -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'`. The controller expands backing storage and the filesystem is resized by the driver/kubelet when supported; some drivers require remount or restart. Watch PVC conditions and verify `df -h` inside the pod. Shrinking is not supported; do not manually edit PV capacity to bypass the process.
+
+**30. What is a StorageClass and how does it support dynamic provisioning?**
+
+A StorageClass describes a storage provisioner, parameters, reclaim policy, binding mode and expansion support. For EBS use `ebs.csi.aws.com` with `type: gp3` and preferably `volumeBindingMode: WaitForFirstConsumer` to align volume AZ with scheduling. A PVC selects it using `storageClassName`. Inspect `kubectl get sc -o yaml` and PVC events if provisioning fails.
+
+**31. Why would you deploy RabbitMQ as a StatefulSet rather than a Deployment? Why use a StatefulSet instead of a Deployment with a PVC for MySQL?**
+
+RabbitMQ cluster members benefit from stable DNS identities and separate persistent volumes for node data. MySQL replicas similarly need distinct data directories and stable identities. A Deployment with one PVC may work for a single instance but scaling can cause attachment conflicts or unsafe shared writes. StatefulSet provides identity and per-replica claims, not database replication itself; use a supported operator or configure replication, quorum, backups and failover explicitly.
+
+**32. How do you troubleshoot a Pending pod caused by disk pressure or storage constraints?**
+
+Run `kubectl describe pod NAME`, `kubectl describe node NODE` and `kubectl describe pvc CLAIM`. FailedScheduling may show DiskPressure taints, insufficient ephemeral-storage, unbound claims or volume node affinity conflicts. Check node filesystem and inode usage with `df -h` and `df -i`; inspect kubelet image garbage collection and logs. Safely reclaim unused data, expand node capacity or add nodes; correct storage topology/class issues rather than tolerating DiskPressure blindly.
+
+**33. How do you handle a cluster upgrade blocked by an incompatible storage plugin?**
+
+Check target Kubernetes and CSI driver compatibility, deprecated APIs and provider add-on version matrix. Back up application data and test restore, then upgrade the driver to a version supported by both current and target clusters if available. Validate provisioning, attachment, expansion and rescheduling in staging. On EKS inspect `aws eks describe-addon --cluster-name CLUSTER --addon-name aws-ebs-csi-driver`. Do not bypass compatibility gates; postpone the control plane upgrade if no supported path exists.
+
+**34. How do you troubleshoot a PVC stuck in Pending?**
+
+Use `kubectl describe pvc CLAIM`, `kubectl get sc,pv` and `kubectl get events --sort-by=.lastTimestamp`. Check missing/default StorageClass, provisioner health, IAM, quota, requested access mode and capacity. WaitForFirstConsumer claims can remain Pending until a consuming pod is schedulable. Inspect CSI controller logs and pod scheduling events for topology conflicts. Correct the underlying issue; avoid deleting bound claims containing data.
+
+**35. Why should direct writes to etcd be avoided in Kubernetes?**
+
+Direct etcd writes bypass API authentication, authorization, admission, validation, version conversion and controller expectations. They can corrupt cluster invariants or expose secrets. Use the Kubernetes API through kubectl or clients. Restrict etcd access and use supported snapshot/restore procedures for recovery. For EKS the managed control plane datastore is not directly accessible to customers.
+
+**36. What are Kubernetes persistent volume access modes and when do you use each?**
+
+ReadWriteOnce (RWO) permits read-write mounting by one node, potentially multiple pods on that node. ReadOnlyMany (ROX) permits read-only mounting by many nodes. ReadWriteMany (RWX) permits read-write mounting by many nodes, e.g. EFS. ReadWriteOncePod (RWOP) restricts read-write access to one pod and requires compatible CSI support. Access modes depend on driver capability and do not replace application-level locking.
+
+**37. How do you schedule a stateful application on a specified Kubernetes node?**
+
+Label the intended node, e.g. `kubectl label node worker-1 workload=db`, then set the StatefulSet pod template `nodeSelector: {workload: db}` or required node affinity. Ensure taints, resource requests and PV node affinity are compatible. Prefer a dedicated node pool with multiple eligible nodes over pinning to one node, which creates a failure risk. Verify with `kubectl get pods -o wide`.
+
+**38. Does a StatefulSet guarantee that a replacement pod runs on the same node?**
+
+No. StatefulSet guarantees stable ordinal identity and associated claims, not placement on the same node. Scheduler selects an eligible node based on resources, affinity, taints and storage topology. An EBS-backed replacement generally needs a node in the volume's AZ. Check `kubectl describe pod NAME` and PV node affinity if rescheduling fails.
+
+**39. What limitations arise when using EBS volumes with EKS?**
+
+EBS volumes are AZ-scoped and ordinarily provide single-node read-write access in Kubernetes; they are not a general multi-node RWX filesystem. Attachment limits, IAM, CSI availability and subnet/node topology affect scheduling. Use WaitForFirstConsumer, adequate capacity in each AZ and separate claims for replicas. EBS snapshots support recovery, not synchronous cross-AZ replication. Use EFS for suitable shared filesystem workloads or application-level database replication.
+
+**40. What type of database is etcd and why does Kubernetes use it?**
+
+etcd is a distributed, strongly consistent key-value store using Raft consensus. Kubernetes persists API object state there, including configuration and Secrets (which require appropriate encryption-at-rest configuration). A majority of members is required for consensus; disk latency and network latency affect writes. Monitor quorum, database size and fsync latency, and maintain tested snapshots for self-managed clusters.
+
+> Coverage: 58 of 191 question groups. Remaining questions pending.
