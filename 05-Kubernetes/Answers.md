@@ -646,4 +646,68 @@ Deploy variants A and B independently with distinct labels and Services. Use an 
 
 Use provider-supported static addresses with a LoadBalancer Service. On AWS, an internet-facing NLB can use preallocated Elastic IPs per subnet through supported AWS Load Balancer Controller annotations (e.g. service.beta.kubernetes.io/aws-load-balancer-eip-allocations); ensure matching subnet count and controller configuration. On bare metal use a configured MetalLB address pool. Do not assume spec.loadBalancerIP is portable (deprecated). Verify `kubectl get svc` and provider allocation; DNS is often preferable to hardcoded IPs.
 
-> Coverage: 118 of 191 question groups. Remaining questions pending.
+**101. Compare Role and RoleBinding and configure namespace-scoped read-only access.**
+
+Role defines namespaced permissions; RoleBinding grants those permissions to subjects within its namespace. A RoleBinding may also reference a ClusterRole but grants its namespaced permissions only locally. Example: `kubectl create role reader --verb=get,list,watch --resource=pods,services -n app` followed by `kubectl create rolebinding reader --role=reader --user=alice -n app`. Verify using `kubectl auth can-i list pods -n app --as=alice` with impersonation privileges. Do not grant Secret access unless required.
+
+**102. Compare Docker Swarm and Kubernetes for a three-tier application.**
+
+Swarm provides simple Docker-native service orchestration, overlay networks and rolling updates; Kubernetes offers richer scheduling, controllers, policy, storage integrations and ecosystem at higher operational complexity. For a three-tier application use separate frontend/backend services and a persistent database, restrict network access, and expose only frontend. Kubernetes equivalents are Deployments, Services, NetworkPolicies and StatefulSet/PVC or managed database. Choose based on availability, team skills and operational requirements, not container count alone.
+
+**103. When would you choose on-premises Kubernetes rather than managed EKS?**
+
+Choose on-premises when data residency, disconnected operation, specialized hardware, latency to local systems or existing infrastructure economics require it. Account for HA control planes, etcd backups, upgrades, networking, storage, security and staffing. EKS offloads control-plane operations and integrates AWS IAM and networking but incurs service and infrastructure costs. Compare total cost and recovery objectives. Hybrid options may satisfy constraints without maintaining every component yourself.
+
+**104. When would you choose a NodePort Service instead of a LoadBalancer Service?**
+
+NodePort exposes a port on eligible node addresses and is useful for lab environments, an existing external load balancer or bare-metal routing. LoadBalancer requests provider-managed external or internal load balancing and is usually preferable for production cloud ingress. NodePort does not itself provide a stable public IP, TLS or health-aware external routing. Restrict firewall access; use `kubectl get svc` to inspect allocated ports.
+
+**105. What is an OpenShift image pull secret?**
+
+An image pull secret stores registry credentials used by kubelet to authenticate image pulls. In OpenShift create a namespace-local docker-registry secret using `oc create secret docker-registry registry-auth --docker-server=REGISTRY --docker-username=USER --docker-password=TOKEN` (avoid exposing real tokens in shell history). Link with `oc secrets link default registry-auth --for=pull` or reference imagePullSecrets in the pod. Check service account and events for authentication failures. Rotate credentials.
+
+**106. What happens when targetPort is omitted from a Service?**
+
+If targetPort is omitted, Kubernetes defaults it to the Service port. For example port 8080 without targetPort forwards to backend port 8080, not automatically to the container's declared port 80. Set targetPort: 80 explicitly or use a named container port. Check `kubectl get svc NAME -o yaml` and EndpointSlices when diagnosing connectivity.
+
+**107. How do you securely access a private EKS API endpoint using kubectl?**
+
+Run kubectl from a network with private connectivity to the EKS VPC, such as VPN, Direct Connect or an SSM-managed instance. Ensure private endpoint DNS resolution, routing and security-group TCP 443 access. Use `aws eks update-kubeconfig --region REGION --name CLUSTER --role-arn ROLE_ARN` and authenticate through IAM with an EKS access entry or configured legacy mapping and appropriate authorization. Verify `kubectl auth can-i get pods -A`. Avoid opening the public endpoint merely for convenience.
+
+**108. How do you bind Kubernetes RBAC permissions to a ServiceAccount?**
+
+Create a ServiceAccount, Role and RoleBinding in the namespace. Example `kubectl create sa reader -n app`; `kubectl create role reader --verb=get,list --resource=pods -n app`; `kubectl create rolebinding reader --role=reader --serviceaccount=app:reader -n app`. Set serviceAccountName: reader in pod spec. Verify `kubectl auth can-i list pods --as=system:serviceaccount:app:reader -n app`. Use projected short-lived tokens and disable automount when API access is unnecessary.
+
+**109. Explain ExternalName and headless Services and their use cases.**
+
+ExternalName maps a Service DNS name to an external DNS name using CNAME; it does not proxy traffic or create a virtual IP. HTTP Host and TLS names may need special handling. A headless Service uses clusterIP: None and returns endpoint addresses via DNS, useful for StatefulSet peer discovery. Example `kubectl create service externalname external-db --external-name=db.example.com`; for headless use a selector and clusterIP: None in YAML. Verify DNS from a test pod.
+
+**110. What is a kubeconfig context and how do you switch between clusters?**
+
+A context combines cluster, user credentials and optional default namespace in kubeconfig. Run `kubectl config get-contexts`, `kubectl config current-context`, `kubectl config use-context NAME`. Set default namespace with `kubectl config set-context --current --namespace=app`. For automation use explicit `--context` and `-n` to prevent accidental production changes. Protect kubeconfig because it may contain credentials or executable authentication configuration.
+
+**111. How do Kubernetes resource requests and limits ensure pods receive appropriate resources? (Original assessment wording is ambiguous.)**
+
+Requests drive scheduling against node allocatable resources; CPU requests also influence relative CPU shares under contention. Limits constrain runtime usage: CPU is throttled, memory over-limit can trigger OOM termination. Example requests cpu: 250m, memory: 256Mi; limits cpu: 1, memory: 512Mi. Observe `kubectl top pods` and historical metrics to right-size. Requests do not guarantee application performance, and memory limits are not reservations. Use quotas and LimitRanges for shared namespaces.
+
+**112. What happens to stored database data when a database pod fails, with and without persistent storage?**
+
+Container writable-layer data is lost when the container is recreated; emptyDir survives container restarts within the same pod but is deleted when the pod is removed. A PVC backed by durable storage can be mounted by a replacement pod, subject to access mode and topology. StatefulSet provides stable PVC association. Persistent storage alone does not guarantee database consistency or backup; use database-native replication, backups and restore testing. Check `kubectl get pvc,pv` before deleting anything.
+
+**113. How do you create and manage Kubernetes clusters across multiple regions? Include zero-downtime upgrades across regions.**
+
+Provision independent regional clusters using reusable Terraform modules and separate state, deploy common configuration through GitOps, and use global DNS or traffic management with health checks. Replicate data according to RPO/RTO and handle write consistency explicitly. Upgrade a non-serving or low-traffic region first, validate APIs, nodes and application SLOs, shift traffic gradually, then upgrade other regions. Maintain spare capacity and rollback routing. Kubernetes does not automatically replicate state across clusters.
+
+**114. Which command accesses a running pod, and how do you define or create a Kubernetes object?**
+
+Use `kubectl exec -it POD -c CONTAINER -- /bin/sh` for a running container with a shell; use ephemeral debugging when appropriate for shell-less images. Define objects using apiVersion, kind, metadata and spec in YAML, then `kubectl apply -f object.yaml`. Imperative creation is also possible, e.g. `kubectl create deployment web --image=nginx`. Inspect with `kubectl get deployment web -o yaml`. Prefer declarative version-controlled configuration.
+
+**115. Compare rolling, blue-green and canary deployments. Which would you choose for a mission-critical application and why? Explain redeployment without downtime.**
+
+Rolling replaces replicas incrementally; blue-green keeps two environments and switches routing; canary gradually increases traffic to a new version. For a mission-critical service choose canary with automated SLO gates when traffic splitting and observability are available, or blue-green when rapid full rollback is more important and capacity permits. Use readiness probes, spare capacity, graceful termination and backward-compatible database changes. Zero downtime is an objective to validate, not a guarantee. Roll back routing or revision when thresholds fail.
+
+**116. Describe Kubernetes or EKS issues you encountered and how you resolved them.**
+
+Illustrative interview scenario (adapt to actual experience): an EKS deployment had Pending pods due to resource requests and zonal PVC constraints. Inspect `kubectl describe pod`, `kubectl get nodes -L topology.kubernetes.io/zone`, PVC events and autoscaler logs. Correct node-group capacity in the required zone or use appropriate dynamic provisioning; verify readiness and service endpoints. Another common scenario is ImagePullBackOff caused by registry permissions; validate image tag and node IAM or pull secret. Explain measured impact and prevention without inventing personal achievements.
+
+> Coverage: 134 of 191 question groups. Remaining questions pending.
