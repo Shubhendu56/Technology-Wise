@@ -566,4 +566,84 @@ A Deployment manages desired replicas, rollout and replacement of stateless pods
 
 Use multiple containers when processes need tightly coupled lifecycle, localhost communication or shared files, such as an application plus log shipper, proxy or configuration reloader. They share pod IP and declared volumes but have separate images and resource settings. Avoid combining unrelated microservices because they cannot scale or schedule independently. Inspect each container with `kubectl logs POD -c NAME` and set independent probes and resource requests.
 
-> Coverage: 98 of 191 question groups. Remaining questions pending.
+**81. What happens to existing workloads and new deployments if control plane to worker connectivity fails?**
+
+Existing containers generally continue running under kubelet and the runtime, but reconciliation, new scheduling and API-driven changes cannot reliably reach isolated workers. The node controller may mark nodes Unknown and evict pods after toleration periods; replacement pods may run elsewhere, so consider fencing for stateful workloads. If only API-server-to-kubelet traffic fails, logs/exec may fail while scheduling still works. Check `kubectl get nodes`, node leases, kubelet logs, TCP 443/6443 and 10250 as appropriate, routing and security groups. Restore connectivity and verify endpoints and workload consistency.
+
+**82. How do you add labels and annotations to an existing pod using kubectl?**
+
+Use `kubectl label pod api-123 team=payments --overwrite` and `kubectl annotate pod api-123 example.com/owner=platform --overwrite`. Remove with `kubectl label pod api-123 team-`. Labels support selection; annotations store non-selector metadata. Update the owning Deployment template for durable changes, because replacement pods otherwise lose manual edits. Avoid changing labels that controllers or Services depend on.
+
+**83. How do you list pods running on a particular node using kubectl?**
+
+Run `kubectl get pods -A --field-selector spec.nodeName=worker-1 -o wide`. The field selector filters server-side by assigned node; Pending unassigned pods are excluded. Use `kubectl describe node worker-1` for allocated requests and pod inventory. Useful before draining or investigating node-specific failures.
+
+**84. Compare ReplicaSet and ReplicationController.**
+
+Both maintain a desired replica count. ReplicationController is the older core/v1 controller with equality-based selectors; apps/v1 ReplicaSet supports set-based label selectors and is normally owned by a Deployment. Neither directly provides Deployment-style rollout history. Inspect `kubectl get rs,rc -A`; use Deployments for new stateless workloads and avoid overlapping selectors.
+
+**85. What happens when a liveness probe succeeds but a readiness probe fails?**
+
+The container remains running because liveness succeeds, but the pod becomes NotReady and normally stops receiving new Service traffic through ready endpoints. Readiness failure alone does not restart it. Existing connections may persist; publishNotReadyAddresses changes endpoint behavior. Check `kubectl describe pod POD`, probe events and `kubectl get endpointslice -l kubernetes.io/service-name=api`. Fix dependency health or probe configuration rather than disabling readiness.
+
+**86. How do you recover when a Kubernetes rollback itself fails?**
+
+Inspect `kubectl rollout status deployment/api`, `kubectl rollout history deployment/api`, ReplicaSets, pod events and logs. Rollback can fail if an old image was deleted, configuration changed, capacity is unavailable or database schema is incompatible. Restore the known-good immutable image and compatible config from Git, correct underlying errors and redeploy. For GitOps revert the desired revision rather than fighting reconciliation. Validate readiness and application metrics; database recovery requires a separate tested plan.
+
+**87. Why do Deployment pod names contain a ReplicaSet hash and a generated suffix?**
+
+A Deployment creates ReplicaSets whose names include a hash derived from the pod template; the ReplicaSet creates pods with generated suffixes for uniqueness. Template changes usually create a new ReplicaSet, while scaling the same template does not. Inspect `kubectl get rs,pods -l app=api` and ownerReferences. Do not rely on generated names for stable discovery; use Services or StatefulSet identities.
+
+**88. Which Kubernetes components typically run outside pods?**
+
+Kubelet and the container runtime normally run as host services, as do some OS/network agents. In kubeadm clusters API server, scheduler, controller manager and local etcd typically run as static pods managed by kubelet; kube-proxy and CNI agents often run as DaemonSets. Managed control planes may be outside the visible worker cluster. Check `systemctl status kubelet containerd` on a Linux worker and `kubectl get pods -n kube-system`.
+
+**89. Compare init containers and sidecar containers.**
+
+Ordinary init containers run sequentially to completion before application containers start, for example preparing configuration. Sidecars run alongside the application for ongoing functions such as log forwarding. Native sidecars are initContainers with restartPolicy: Always on supported Kubernetes versions; traditional sidecars are regular containers. Native sidecars have special startup/shutdown ordering. Inspect `kubectl logs POD -c init-config` and pod initContainerStatuses when startup is blocked.
+
+**90. What production-readiness settings should be included in a pod specification?**
+
+Set measured resource requests and appropriate limits, startup/readiness/liveness probes, non-root securityContext, dropped capabilities, seccomp RuntimeDefault, read-only root filesystem where feasible, explicit serviceAccountName and immutable image references. Configure graceful termination, topology spread, and appropriate volumes. Use controller-level replicas and PDBs plus NetworkPolicy separately. Validate with `kubectl apply --dry-run=server -f deployment.yaml` and load/failure tests.
+
+**91. How do you troubleshoot CrashLoopBackOff?**
+
+CrashLoopBackOff means repeated container exits or failed startup/liveness checks trigger restart backoff. Run `kubectl describe pod POD`, `kubectl logs POD -c app --previous`, and inspect lastState.terminated for exit code and reason. OOMKilled suggests memory pressure or limit; exit code 1 often indicates application/config errors. Check command, environment, mounts, dependencies and probes. Fix the owning workload in Git and monitor `kubectl rollout status deployment/api`; deleting pods alone rarely solves it.
+
+**92. How do you troubleshoot ImagePullBackOff?**
+
+Inspect `kubectl describe pod POD` for registry error details. Verify image repository/tag/digest, registry reachability, DNS, credentials and architecture. For EKS ECR pulls check node role permissions (or Fargate execution role), repository policy and ECR/S3 connectivity. For private registries use a namespace-local imagePullSecret referenced by pod or ServiceAccount. Avoid exposing credentials in logs. Verify new pods reach Running after correction.
+
+**93. How do you configure RBAC in EKS?**
+
+Use EKS access entries for IAM principals where supported, mapping to Kubernetes groups or EKS access policies. For group-based RBAC create Role/ClusterRole and RoleBinding/ClusterRoleBinding with least privilege. Example `aws eks create-access-entry --cluster-name demo --principal-arn ARN --kubernetes-groups developers`; bind developers to namespace Role. Check `aws eks update-kubeconfig --name demo` and `kubectl auth can-i get pods -n dev`. Legacy aws-auth mappings may exist depending on authentication mode; avoid removing administrator access during migration.
+
+**94. Explain rolling updates, maxSurge and maxUnavailable. Explain how rolling updates reduce deployment downtime.**
+
+RollingUpdate replaces old replicas gradually. maxSurge caps extra pods above desired replicas; maxUnavailable caps unavailable replicas during rollout. For four replicas, maxSurge: 1 and maxUnavailable: 0 allows a fifth pod while keeping four available, assuming capacity and healthy readiness. Configure under Deployment spec.strategy. Use `kubectl rollout status deployment/api` and `kubectl rollout undo deployment/api` if appropriate. Readiness, graceful shutdown and compatible database changes are essential; zero downtime is not guaranteed by strategy alone.
+
+**95. How does Kubernetes API endpoint authentication work?**
+
+The API server authenticates requests using configured mechanisms such as client certificates, bearer tokens, OIDC or service-account tokens; EKS IAM authentication uses a signed token generated by AWS CLI. Authentication identifies the caller, authorization (e.g. RBAC) checks permissions, and admission evaluates eligible requests before persistence. TLS protects transport. Inspect `kubectl auth whoami` and `kubectl auth can-i list pods`; 401 usually indicates authentication failure, 403 authorization or admission denial.
+
+**96. What happens internally when kubectl apply is executed?**
+
+kubectl reads manifests, resolves API resources and sends authenticated requests to the API server. Client-side apply computes a patch using desired, live and last-applied configuration; server-side apply (`kubectl apply --server-side -f app.yaml`) sends intent and tracks field ownership in managedFields. API server validates, authorizes, runs admission and persists accepted state; controllers reconcile asynchronously. Use `kubectl diff -f app.yaml` and server dry-run first. Apply success does not imply workload readiness.
+
+**97. How do you expose an application internally without NodePort or LoadBalancer?**
+
+Use a ClusterIP Service: `kubectl expose deployment api --port=80 --target-port=8080 --type=ClusterIP`. Clients inside the cluster can resolve `api.namespace.svc.cluster.local` (assuming default cluster domain). For local troubleshooting use `kubectl port-forward svc/api 8080:80`. Check Service selectors, EndpointSlices and NetworkPolicy. ClusterIP is not normally directly accessible from the public internet.
+
+**98. How do you troubleshoot a node that cannot join a Kubernetes cluster?**
+
+Check kubelet logs (`journalctl -u kubelet -b`), runtime health, DNS, time synchronization, API endpoint reachability and certificates/bootstrap credentials. For kubeadm verify join token and CA hash; for EKS verify node IAM access, bootstrap configuration, subnet routing, security groups and compatible AMI. If registered but NotReady inspect `kubectl describe node NODE` and CNI health. Fix the actual cause before retrying; do not bypass TLS verification.
+
+**99. How do you implement A/B testing for Kubernetes workloads?**
+
+Deploy variants A and B independently with distinct labels and Services. Use an ingress controller, Gateway API HTTPRoute weighted backendRefs or service mesh to split traffic, e.g. 90/10, with sticky assignment or header routing when experiment consistency matters. Measure conversion, latency and errors separately, ensure compatible schemas, and define rollback thresholds. Kubernetes Service alone does not guarantee precise weighted or user-sticky experiments.
+
+**100. How do you configure a stable external IP for a Kubernetes Service?**
+
+Use provider-supported static addresses with a LoadBalancer Service. On AWS, an internet-facing NLB can use preallocated Elastic IPs per subnet through supported AWS Load Balancer Controller annotations (e.g. service.beta.kubernetes.io/aws-load-balancer-eip-allocations); ensure matching subnet count and controller configuration. On bare metal use a configured MetalLB address pool. Do not assume spec.loadBalancerIP is portable (deprecated). Verify `kubectl get svc` and provider allocation; DNS is often preferable to hardcoded IPs.
+
+> Coverage: 118 of 191 question groups. Remaining questions pending.
