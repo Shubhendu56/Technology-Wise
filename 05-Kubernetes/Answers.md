@@ -417,4 +417,153 @@ A PDB limits voluntary disruptions through the eviction API, using minAvailable 
 
 A Helm chart packages Kubernetes manifests and configuration. Chart.yaml contains metadata and dependencies; values.yaml defaults; templates/ rendered manifests and helpers; charts/ dependencies; crds/ optional CRDs; .helmignore excludes files. Typical integration: CI builds image, updates environment values or image tag, runs `helm lint` and `helm template`, then GitOps reconciles the chart or CI runs `helm upgrade --install api ./chart -f values-prod.yaml --atomic --wait`. Keep secrets outside plaintext values and pin dependencies. This is an illustrative project workflow, not a claim of personal experience.
 
-> Coverage: 78 of 191 question groups. Remaining questions pending.
+**61. How do you troubleshoot a pod stuck in Pending state?**
+
+Start with `kubectl describe pod POD -n NS` and inspect FailedScheduling events. If spec.nodeName is empty, investigate requests versus allocatable capacity, taints, affinity, topology, quotas and unbound PVCs. If assigned, inspect image pulls, CNI sandbox creation and volume attachment events. Use `kubectl get events -n NS --sort-by=.lastTimestamp` and `kubectl describe node NODE`. Fix the actual constraint, then verify the pod becomes Ready; deleting it alone rarely solves the issue.
+
+**62. How do you troubleshoot mismatched pod labels and selectors?**
+
+Compare `kubectl get pods --show-labels`, `kubectl get svc SVC -o yaml` and `kubectl get endpointslice -l kubernetes.io/service-name=SVC`. Service selectors must match pod labels in the same namespace; Deployment selectors must match template labels and are immutable after creation. Correct the Service selector or workload template in source control. Avoid changing controller ownership labels on live pods. Verify ready endpoints and test service DNS from a client pod.
+
+**63. What Helm commands do you use to install or upgrade an application?**
+
+Run `helm repo add bitnami https://charts.bitnami.com/bitnami` and `helm repo update` for repository charts, or use an approved local/OCI chart. Validate with `helm lint ./chart` and `helm template api ./chart -f prod.yaml`. Deploy with `helm upgrade --install api ./chart -n app --create-namespace -f prod.yaml --wait --timeout 5m` (Helm 3 supports --atomic for automatic rollback). Inspect `helm status api -n app`, `helm history api -n app` and workload readiness. Pin chart versions and review rendered changes before production.
+
+**64. What is the purpose of Helm template, install and _helpers.tpl? How do you render Helm manifests and inspect the generated output?**
+
+`helm template` renders locally without installing resources; `helm install` creates a release and submits rendered resources to Kubernetes. `_helpers.tpl` defines reusable named templates, such as common labels and full names, called using include. Run `helm template api ./chart -f prod.yaml --debug > rendered.yaml`, inspect output and run `kubectl apply --dry-run=server -f rendered.yaml` where appropriate. Rendering alone does not validate admission policies or guarantee runtime success. Protect rendered Secrets.
+
+**65. Can a single running container belong to two pods?**
+
+No. A container instance belongs to one pod sandbox and is managed by that pod's kubelet lifecycle. Two pods can run separate instances of the same image, communicate over Services, or share supported persistent storage. Containers within one pod share its network namespace and can share declared volumes. Use `kubectl get pods -o wide` and `kubectl describe pod POD` to inspect ownership and placement.
+
+**66. What are init containers and when should you use them?**
+
+Regular init containers run sequentially to successful completion before application containers start. Use them for bounded setup, configuration generation or dependency checks, with shared emptyDir volumes where needed. Example init container command: `['sh','-c','until nslookup db; do sleep 2; done']`; add a bounded timeout in production. Inspect `kubectl logs POD -c INIT` and initContainerStatuses. Do not put an indefinitely running process in a regular init container; native sidecars have distinct restart semantics.
+
+**67. What happens internally when kubectl get pods runs?**
+
+kubectl loads kubeconfig and context, discovers the API resource and sends an authenticated HTTPS GET/list request to the API server. Authentication and authorization occur before the server returns permitted objects, typically from its watch cache or backing storage. The API server may return server-side Table output; kubectl formats it. No direct kubelet or etcd connection is needed. `kubectl get pods -v=8` shows request diagnostics; avoid sharing sensitive verbose output.
+
+**68. How do you retrieve logs from a previous container instance after a restart?**
+
+Run `kubectl logs POD -n NS -c CONTAINER --previous` (or `-p`) to retrieve logs from the immediately preceding terminated instance when retained by the kubelet. Inspect `kubectl describe pod POD` for Last State, exit code and restart count. This does not retrieve arbitrary historical instances or deleted pods; use centralized logging for durable history. Add timestamps with `--timestamps`.
+
+**69. How do you diagnose a failed Kubernetes manifest submission?**
+
+Run `kubectl apply --dry-run=client -f app.yaml` to catch basic parsing issues, then `kubectl apply --dry-run=server -f app.yaml` for server validation and admission. Inspect apiVersion, kind, indentation, field types, namespace, CRD availability and RBAC (`kubectl auth can-i create deployments -n NS`). Read the exact error; immutable fields may require a controlled replacement rather than force. After successful apply, inspect rollout status and events because API acceptance is not application health.
+
+**70. How do you troubleshoot failing liveness and readiness probes?**
+
+Inspect `kubectl describe pod POD` for Unhealthy events, compare probe path/port/scheme with actual application listener, and test from the pod or a suitable debug environment. Check startup time, CPU throttling and dependency latency. Readiness failure removes the pod from normal Service traffic; liveness failure triggers restart after threshold. Use startupProbe for slow startup, and avoid liveness checks that depend on transient external services. Verify recovery with endpoint and restart metrics.
+
+**71. What is the pause container and what happens if it is removed?**
+
+The pause or infrastructure container traditionally holds the pod sandbox network namespace so application containers share IP and ports. Implementation varies by runtime. Removing the sandbox disrupts networking and may cause kubelet to recreate the sandbox and containers, interrupting the pod. Do not manually delete it. Inspect `crictl pods` and `crictl inspectp SANDBOX_ID` on authorized nodes and investigate runtime/kubelet logs if sandbox creation fails.
+
+**72. How do you apply a Kubernetes manifest from standard input without saving a YAML file?**
+
+Use a shell heredoc, for example:
+
+```sh
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo
+data:
+  mode: test
+EOF
+```
+
+The dash means read standard input. You can also pipe `helm template` output to kubectl, but that does not create a Helm-managed release. For production keep the declarative source in Git and validate with server dry-run.
+
+**73. How do you deploy three images from ECR or ACR into Kubernetes using manifests?**
+
+Create three separate Deployments for independently scalable services, each referencing its fully qualified image, and Services for those needing network access. EKS ECR pulls normally use node IAM (or Fargate execution role); AKS ACR pulls use authorized kubelet identity, or appropriate imagePullSecrets for other registries. Example container images: `ACCOUNT.dkr.ecr.REGION.amazonaws.com/api:TAG`, `.../web:TAG`, `.../worker:TAG`. Pin immutable tags or digests, configure resources and probes, apply manifests and verify `kubectl rollout status deployment/api` and image pull events.
+
+**74. Write a Deployment manifest for two Nginx replicas.**
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:alpine
+        ports:
+        - containerPort: 80
+```
+
+Apply with `kubectl apply -f nginx.yaml`; verify `kubectl rollout status deployment/nginx` and `kubectl get pods -l app=nginx`. Add resource requests and probes for production.
+
+**75. How do container restart policies work in Kubernetes?**
+
+Pod restartPolicy controls kubelet restart of ordinary containers: Always restarts after termination, OnFailure restarts nonzero exits, Never does not restart. Deployments require Always; Jobs permit OnFailure or Never. Repeated failures trigger backoff. Container restart is distinct from controller replacement of a failed/deleted pod. Native sidecar init containers use restartPolicy Always independently. Inspect restartCount and lastState with `kubectl describe pod POD`.
+
+**76. Write a Deployment for nginx:1.25 with three replicas, container port 80 and app=web labels, and expose it through a NodePort Service with service port 8080.**
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.25
+        ports:
+        - containerPort: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  type: NodePort
+  selector:
+    app: web
+  ports:
+  - port: 8080
+    targetPort: 80
+```
+
+Apply and inspect `kubectl get svc web`; access an authorized reachable node IP at the allocated nodePort, not necessarily 8080. The requested image is illustrative; use a supported patched version in production.
+
+**77. What is the role of a container runtime in Kubernetes and how do you choose one?**
+
+The runtime implements CRI operations requested by kubelet: pull images, create pod sandboxes, start/stop containers and report status. containerd and CRI-O are common choices. Select a supported runtime based on distribution compatibility, security updates, operational expertise and features; Docker Engine requires an adapter such as cri-dockerd. Inspect `kubectl get nodes -o wide` or `crictl info` on a node. OCI runtimes such as runc execute containers beneath the CRI runtime.
+
+**78. How do you deploy one Tomcat pod on each eligible worker node?**
+
+Use an apps/v1 DaemonSet with selector and template labels `app: tomcat`, container image `tomcat:10.1` and containerPort 8080. Label eligible workers `kubectl label node NODE workload=tomcat` and set template.spec.nodeSelector to `workload: tomcat`; add only necessary tolerations. DaemonSet controller maintains one pod per eligible node, including new nodes. Verify `kubectl get ds tomcat` and `kubectl get pods -l app=tomcat -o wide`. Consider whether a Deployment is better for ordinary application scaling.
+
+**79. Compare a Kubernetes Service and a Deployment.**
+
+A Deployment manages desired replicas, rollout and replacement of stateless pods via ReplicaSets. A Service provides a stable network identity and routes to matching ready endpoints; it does not create pods. Example `kubectl create deployment web --image=nginx --replicas=3` followed by `kubectl expose deployment web --port=80`. Inspect Deployment rollout and Service EndpointSlices separately. A Service can also target StatefulSet pods or manually managed endpoints.
+
+**80. When should multiple containers run in a single pod?**
+
+Use multiple containers when processes need tightly coupled lifecycle, localhost communication or shared files, such as an application plus log shipper, proxy or configuration reloader. They share pod IP and declared volumes but have separate images and resource settings. Avoid combining unrelated microservices because they cannot scale or schedule independently. Inspect each container with `kubectl logs POD -c NAME` and set independent probes and resource requests.
+
+> Coverage: 98 of 191 question groups. Remaining questions pending.
