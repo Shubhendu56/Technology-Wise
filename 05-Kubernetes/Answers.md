@@ -710,4 +710,714 @@ Rolling replaces replicas incrementally; blue-green keeps two environments and s
 
 Illustrative interview scenario (adapt to actual experience): an EKS deployment had Pending pods due to resource requests and zonal PVC constraints. Inspect `kubectl describe pod`, `kubectl get nodes -L topology.kubernetes.io/zone`, PVC events and autoscaler logs. Correct node-group capacity in the required zone or use appropriate dynamic provisioning; verify readiness and service endpoints. Another common scenario is ImagePullBackOff caused by registry permissions; validate image tag and node IAM or pull secret. Explain measured impact and prevention without inventing personal achievements.
 
-> Coverage: 134 of 191 question groups. Remaining questions pending.
+### Advanced
+
+**1. How do you troubleshoot slow Ingress traffic?**
+
+Start by separating network/TLS time from application response time. Trace the path client → DNS/CDN/WAF → cloud load balancer → Ingress controller → Service → EndpointSlice → Pod → dependency. Compare the same URI, payload and Host header at each layer.
+
+- Run curl -sS -o /dev/null -w 'dns=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}\n' https://app.example.com/.
+- Inspect kubectl describe ingress web -n prod; kubectl get ingressclass; kubectl get endpointslice -n prod -l kubernetes.io/service-name=web. Test the service from a permitted debug pod or port-forward it and compare latency.
+- Inspect controller access logs (upstream response time versus total request time), p95/p99, requests, saturation, retries, connection queues and backend response codes; check kubectl top pods -A and node/network metrics. Use traces for DB calls, DNS and connection pools.
+- If only ingress is slow, investigate controller CPU throttling, overloaded LB, TLS overhead, upstream connections and traffic policy. If both are slow, profile the app/downstream. Scale or fix the bottleneck, then retest with equivalent traffic. Do not simply increase timeouts; it can hide overload.
+
+**2. How do you implement blue-green deployments? How do you implement blue-green deployments in the same namespace and switch traffic using Service selectors?**
+
+Maintain independent blue (current) and green (candidate) Deployments in one namespace, using distinct, non-overlapping selectors, e.g. app: checkout, color: blue versus app: checkout, color: green. Both use the same application contract but separate ReplicaSets and pod labels. Create a preview Service selecting green; test its readiness, load, schema compatibility and smoke tests. The public Service initially selects blue.
+
+Example service (both Deployments expose named container port http):
+    
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: checkout
+      namespace: prod
+    spec:
+      selector:
+        app: checkout
+        color: blue
+      ports:
+      - port: 80
+        targetPort: http
+
+Promotion: kubectl patch svc checkout -n prod --type=merge -p '{"spec":{"selector":{"app":"checkout","color":"green"}}}'.
+Verify kubectl get endpointslice -n prod -l kubernetes.io/service-name=checkout -o yaml and external synthetic checks. Roll back by changing color back to blue (or reverting the GitOps commit). Keep blue ready until error rate, latency and business transactions stabilize. Endpoint propagation is asynchronous and existing connections may drain later; plan terminationGracePeriod, session sharing and backward-compatible DB migrations. In GitOps make the change in Git rather than allowing live drift.
+
+**3. How do you troubleshoot a canary deployment when half of requests return HTTP 502?**
+
+A 502 means a proxy could not obtain a valid upstream response; 50% errors suggest a broken subset but do not prove exact weights or one bad pod. Pause promotion and reduce canary weight to zero if production SLO is threatened. Preserve logs.
+
+1. Compare stable versus canary requests by version labels in proxy/app metrics and access logs. Verify actual traffic split and route status. Inspect kubectl get pods -n prod -l app=web -o wide; kubectl get endpointslice -n prod -l kubernetes.io/service-name=web-canary -o yaml.
+2. Test both Services directly with the correct Host/SNI and path, then test individual ready endpoints. Inspect kubectl describe pod CANARY; kubectl logs CANARY -c app --previous (if restarted). Check targetPort/named port, protocol mismatch, readiness path, DNS, connection resets, mTLS and network policy.
+3. If only canary fails, correct image/configuration, port or mesh policy; if only one node/zone fails, investigate network/node/LB target health. If both fail, investigate shared dependencies.
+4. Restore canary gradually after smoke tests; gate on error ratio and latency versus stable. In GitOps revert bad revision or route weights; verify clients return 2xx.
+
+**4. How do you isolate HTTP 403 errors affecting external users but not internal users?**
+
+First determine which component generates the 403. External and internal calls may exercise different hosts, headers, DNS, identities and routes. Reproduce with curl -sv https://app.example.com/path and a known-good internal request using the identical Host, method, credentials and payload (avoid exposing tokens). Check response headers and request ID across CDN/WAF, gateway/controller and application logs.
+
+- If no ingress access log: inspect WAF rule and policy logs, geo/IP allowlists, CDN/auth edge configuration, client certificates, source IP/NAT and rate limiting.
+- If ingress logs 403 but upstream has no request: inspect Ingress authentication annotations, gateway authorization, Istio AuthorizationPolicy, external auth service and Host/path rules. Inspect kubectl get ingress,networkpolicy -n prod; istioctl proxy-config routes POD -n prod where applicable.
+- If app returns 403: compare JWT issuer/audience/scope, RBAC roles, cookies/CSRF, and forwarded headers.
+- Fix only the identified rule with least privilege; avoid disabling WAF/auth globally. Verify both authorized and unauthorized requests and monitor 403 rates. Network policy normally causes connectivity failure rather than HTTP 403, so don't confuse layers.
+
+**5. During a two-replica rollout, one replacement pod is healthy and the other enters CrashLoopBackOff. Which endpoints receive traffic and why?**
+
+Kubernetes Services usually send new requests to endpoints marked Ready by EndpointSlice conditions. A replacement that is Ready is eligible; the CrashLoopBackOff replacement is generally not Ready and should not receive new traffic. Old pods that still match selectors and are Ready may continue to serve, depending on maxSurge, maxUnavailable and rollout progress. Thus the actual set may be one new pod plus surviving old pod(s), not necessarily only one pod. Existing connections and implementations with publishNotReadyAddresses or special routing can differ.
+
+Run:
+    
+    kubectl get deploy,rs,pods -n prod -l app=web
+    kubectl get endpointslice -n prod -l kubernetes.io/service-name=web -o yaml
+    kubectl rollout status deploy/web -n prod --timeout=2m
+    kubectl describe pod BAD -n prod
+    kubectl logs BAD -n prod --previous
+
+Check readiness and last termination reason; distinguish OOMKilled, failed startup probe and application exit. If capacity/error SLO is at risk, revert the Deployment revision and restore healthy endpoints; then fix/test the new image. For zero-downtime intent set maxUnavailable: 0, enough surge capacity, readiness checks and graceful draining.
+
+**6. How do you troubleshoot HTTP 404 from an application gateway when backend services are healthy?**
+
+An Azure Application Gateway backend health probe is not proof that a real URL is routed correctly. A 404 may come from an unmatched listener/path or the selected backend's application.
+
+Inspect the exact host, scheme and path externally: curl -sv https://app.example.com/orders/123. Check gateway access logs with request ID, backend status, listener/rule, rewrite set and selected backend. Compare live settings and Kubernetes resources:
+    
+    az network application-gateway show-backend-health -g RG -n APPGW
+    kubectl get ingress -A -o wide
+    kubectl describe ingress web -n prod
+    kubectl get svc,endpointslice -n prod
+    kubectl logs -n kube-system -l app=ingress-appgw --tail=200
+
+(The AGIC label/namespace may differ by installation.) Check IngressClass, listener hostname, rule priority, pathType, URL rewrites, backend path and app virtual host. Verify the requested URI directly against the selected backend with the same Host header. If a default backend returns 404, fix routing/host matching; if the app returns 404, fix route/path rewriting. Confirm TLS, backend health and a representative real URL after reconciliation.
+
+**7. How do you troubleshoot an AKS application across ingress, application and infrastructure layers when logs are incomplete?**
+
+Treat this as layered triage, not a blind restart. Confirm business impact, timeframe, affected URL/version/region, and establish one synthetic probe with timestamps. Validate DNS and external gateway route, then service and pod reachability from the cluster; compare a healthy instance.
+
+- Ingress: kubectl describe ingress web -n prod; kubectl get ingressclass; inspect controller/gateway metrics and Azure Application Gateway backend health if applicable. Use access logs and request IDs even if app logs are absent.
+- Application: kubectl get pod -n prod -o wide; kubectl describe pod POD -n prod; kubectl logs POD -c app --previous; inspect readiness, exit code, rollout events, resource usage and dependencies.
+- Infrastructure: kubectl get nodes; kubectl describe node NODE; inspect Azure Monitor platform/node metrics, VMSS health, NSGs, UDRs, DNS, CNI/IP capacity, node conditions and Azure Service Health. Use an approved ephemeral debug container to test DNS/TCP.
+- Capture missing diagnostics securely: enable appropriate Container Insights, managed Prometheus, gateway logs/traces with retention and correlation. Restore via rollback or redirecting traffic if needed; validate SLO and record root cause and monitoring gaps.
+
+**8. How does Istio traffic mirroring work?**
+
+Istio mirrors (shadows) a copy of selected live requests to a secondary destination asynchronously; the primary response is returned to the user, and the mirrored response is not used. Unlike a canary, mirroring does not expose users to candidate responses. It still consumes resources and can trigger duplicate writes: use a read-only/shadow environment and sanitize sensitive traffic. Define stable and shadow Services (or DestinationRule subsets).
+
+Illustrative Istio VirtualService:
+    
+    apiVersion: networking.istio.io/v1
+    kind: VirtualService
+    metadata:
+      name: checkout
+    spec:
+      hosts:
+      - checkout
+      http:
+      - route:
+        - destination:
+            host: checkout-stable
+        mirror:
+          host: checkout-shadow
+        mirrorPercentage:
+          value: 10.0
+
+Start at a small percentage; validate istioctl analyze, proxy route config, request counts, shadow logs and latency/CPU of both versions. Compare results offline, not through user responses. Ensure mesh configuration supports the traffic path. For write operations use idempotency/synthetic data or disable mirroring; monitor for privacy/side effects. See [Istio mirroring](https://istio.io/latest/docs/tasks/traffic-management/mirroring/).
+
+**9. How do you design multi-region Gateway API routing and avoid conflicting routing decisions?**
+
+Use a global DNS/traffic manager or global load balancer for regional selection (health, latency, failover or explicitly weighted regions), and a regional Gateway controller for L7 hostname/path/weighted backend routing. Standard Gateway API objects alone do not provide global routing. Declare one authoritative owner per layer and failover policy, avoid routing the same request back through the global endpoint, and keep independently deployable regional stacks.
+
+- Provision regional GatewayClass/Gateway listeners with consistent TLS and hostnames; attach HTTPRoutes using parentRefs and restrict allowedRoutes to designated namespaces. Cross-namespace backend references need a ReferenceGrant in the destination namespace (where supported).
+- Avoid duplicated overlapping route rules and conflicting global versus regional weights. Use deterministic explicit matches, admission/policy checks and GitOps review; use supported Multi-Cluster Services only if the chosen implementation explicitly supports them.
+- Inspect kubectl get gateway,httproute -A -o yaml for Accepted, ResolvedRefs and Programmed status; validate global health probes and region-specific endpoints, certificate rotation, failover, data replication and DNS TTL behavior.
+- Run regional isolation drills and monitor per-region latency, availability and traffic weights. Keep data writes consistent with the failover model.
+
+**10. How do you isolate resource consumption, networking and upgrade cycles in a multi-tenant Kubernetes platform?**
+
+Start with a threat model: teams within one trust boundary can share clusters; mutually untrusted or regulated tenants often require separate clusters/accounts/network boundaries. Namespace isolation is not equivalent to a dedicated cluster.
+
+- Resource: one or more namespaces per tenant; ResourceQuota for CPU/memory/storage/pod counts and LimitRange defaults; enforce requests, reasonable limits, PriorityClasses and pod security admission by policy. Dedicated node pools with taints/tolerations and affinity may isolate noisy workloads; they are not a complete security boundary.
+- Network: default-deny ingress/egress NetworkPolicies on an enforcing CNI, allow DNS and approved flows, separate ingress hosts/gateways and private endpoints, use workload identity and scoped RBAC/ServiceAccounts. Protect secrets and prohibit privileged/hostPath/hostNetwork unless specifically reviewed.
+- Upgrade: separate clusters for independent control-plane schedules/versions; for shared clusters, use version-compatible node pools, staged upgrades, PDBs, canary tenants and maintenance windows. All tenants share control-plane version and cluster-scoped CRDs; coordinate CRD/webhook upgrades.
+- Track tenant usage, SLOs and policy audit; validate network isolation with controlled allowed/denied tests and document platform ownership.
+
+**11. How do you troubleshoot HTTP 504 Gateway Timeout errors in a containerized application?**
+
+A 504 typically means a gateway waited too long for an upstream response. Identify which gateway returns it and whether it is an upstream timeout, connection timeout or a client disconnect. Compare proxy access logs and trace spans with exact request times.
+
+1. Reproduce with curl -v --max-time 60 https://app.example.com/path; test the Service and direct pod with the same request from a permitted debug pod. Compare TTFB to configured layers.
+2. Inspect kubectl get pods,svc,endpointslice -n prod; kubectl describe pod POD; kubectl top pods -n prod; controller logs/upstream latency; check readiness, network retransmits, DNS and connection failures.
+3. Trace application dependency calls: slow DB query/lock, exhausted connection pool, queue backlog, retries, garbage collection, CPU throttling or a node/network problem. A health endpoint may remain fast while the real route times out.
+4. Mitigate by rolling back, scaling bottleneck capacity, fixing dependency/query or applying bounded timeouts, circuit breakers and load shedding. Align timeout budgets (downstream operations shorter than upstream deadline), avoid indiscriminate retry/timeout increases and confirm P95/P99, errors and throughput under realistic traffic. Azure AppGW details: [504 troubleshooting](https://learn.microsoft.com/troubleshoot/azure/application-gateway/troubleshoot-http-504-gateway-timeout).
+
+**12. How do you size and choose the number of service mesh control planes and data planes?**
+
+Control-plane sizing depends on number of workloads/endpoints, configuration churn, connection count, certificate issuance and failure domains rather than an arbitrary pod ratio. For Istio, start with HA istiod across nodes/zones (e.g. 2–3 replicas for a production primary, validated with load tests), resources and autoscaling. Measure CPU/memory, xDS convergence, push latency, rejected updates and certificate latency; scale or shard/revise control planes when needed.
+
+Data plane scales with workloads: sidecar mode has an Envoy proxy per injected pod, while ambient mode uses per-node ztunnel plus optional waypoint proxies; ingress/egress gateways scale separately by traffic/connections/TLS. Account for proxy CPU/memory overhead, node capacity and throughput. Configure HPA/PDB/topology spread for critical gateway/control plane deployments and validate failure scenarios.
+
+For multi-cluster choose multi-primary for local autonomy and resilience or primary-remote for centralized operations with explicit network/control-plane dependency. Multi-network needs east-west connectivity and trust policy. Validate supported versions, certificate trust and cross-region latency. See [Istio deployment models](https://istio.io/latest/docs/ops/deployment/deployment-models/).
+
+**13. How do multiple pods share persistent storage across nodes?**
+
+Use a PVC backed by storage and a CSI driver supporting ReadWriteMany (RWX) for concurrent read/write mounts on multiple nodes, for example EFS CSI on EKS, Azure Files CSI on AKS, or an appropriate NFS/managed file service. ReadOnlyMany (ROX) serves shared read-only data. ReadWriteOnce (RWO) generally permits read/write attachment to one node (multiple pods on that node may mount it); ReadWriteOncePod limits access to a single pod for supported CSI storage.
+
+Example claim (replace storageClassName with your configured RWX class):
+    
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: shared-data
+    spec:
+      accessModes:
+      - ReadWriteMany
+      storageClassName: efs-sc
+      resources:
+        requests:
+          storage: 10Gi
+
+Mount shared-data via spec.volumes[].persistentVolumeClaim.claimName in each pod, with volumeMounts. Verify kubectl get pvc,pv; kubectl describe pvc shared-data; test reads/writes from pods scheduled on separate nodes. RWX does not guarantee application locking, database write safety or performance: design concurrency, permissions, throughput, backup and availability. EBS is typically zonal block storage, not a generic cross-node RWX solution.
+
+**14. How do you back up a Kubernetes cluster and restore etcd onto a replacement control plane? How do you back up Kubernetes workloads and persistent data?**
+
+For self-managed control planes, etcd contains Kubernetes API objects (including Secrets), not filesystem/database contents. Take encrypted, access-controlled, off-cluster snapshots and verify them periodically. Example from an authorized etcd host; supply the actual TLS paths and endpoint:
+    
+    ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 --cacert=CA --cert=CERT --key=KEY snapshot save snapshot.db
+    etcdutl snapshot status snapshot.db -w table
+
+For disaster restore, stop API servers and isolate the failed etcd cluster to avoid split-brain. Restore a verified snapshot into a fresh directory on each replacement member with unique names and correct peer URLs/initial-cluster membership; use matching etcd tooling/version. For Kubernetes watch caches, use a revision bump and mark compacted where supported, per etcd recovery docs. Point the static pod/service configuration to restored data and bring up etcd quorum, then API servers/controllers/scheduler; verify resources, node registration and reconciliation. Back up PKI, encryption config and infrastructure/bootstrap separately. Do not test a destructive restore on production.
+
+For workload DR, keep manifests/IaC in Git, use Velero or provider-supported backup for Kubernetes objects, CSI snapshots/file backups, and application-consistent DB backups/PITR. Restore into an isolated cluster and test RPO/RTO. Managed EKS etcd is AWS-owned; use workload backups rather than direct etcd commands. [Kubernetes etcd operations](https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/).
+
+**15. Compare rolling updates for Deployments and StatefulSets.**
+
+A Deployment replaces interchangeable Pods via old/new ReplicaSets. RollingUpdate uses maxSurge and maxUnavailable to control capacity (percentages or integers); multiple replicas can update in parallel. It progresses based on availability and can be paused/unpaused or rolled back using revision history. PVC handling is external to the Deployment.
+
+A StatefulSet preserves stable ordinal names, network IDs and per-replica PVCs. Its default OrderedReady RollingUpdate proceeds from highest ordinal downward, waiting for readiness before the next; the partition field can hold lower ordinals at the old version for staged updates. OnDelete updates only when pods are deleted. ControllerRevision tracks revisions. An unhealthy update can block progress and sometimes requires manual deletion of broken pods after reverting the template.
+
+Example checks: kubectl rollout status deploy/web; kubectl rollout history deploy/web; kubectl rollout status statefulset/db; kubectl get controllerrevisions; kubectl get pvc. Before DB rollout verify leader/quorum, replication lag, version compatibility, tested data backup and failover. PDBs protect eligible voluntary evictions, not necessarily the workload controller's rollout. [StatefulSets](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/).
+
+**16. How do you respond to an etcd outage in managed EKS?**
+
+Amazon EKS runs the managed control plane, including etcd across AWS-managed infrastructure. Customers do not log into the managed etcd hosts or restore their snapshots. If etcd appears unhealthy, determine whether the problem is API server endpoint/network/IAM versus a control-plane issue: try kubectl get --raw='/readyz?verbose' if the API responds; compare failures across trusted clients/subnets, run aws eks describe-cluster --name CLUSTER, inspect EKS control-plane API/audit logs (if enabled), CloudWatch and AWS Health.
+
+Communicate incident impact: existing pods and data-plane traffic can continue if dependencies do not require API writes, but scheduling, HPA, reconciliation and rollout may degrade. Pause changes, preserve state, avoid replacing healthy workers or recreating cluster blindly. Open an AWS support incident with timestamps/region/cluster ID/error evidence through authorized support, track recovery, and if RTO requires use pre-provisioned DR cluster from IaC/GitOps and application backups. After AWS recovery verify API CRUD in a test namespace, controller progress, node readiness, pod scheduling and workload SLOs. Keep tested cross-cluster workload/PV/DB recovery plans; do not assume AWS control-plane recovery restores deleted application data.
+
+**17. How do you plan disaster recovery for stateful container workloads? Include Kubernetes disaster recovery management.**
+
+Define required RPO (acceptable data loss) and RTO (time to service restoration) with business owners. Inventory stateful services, PVCs, StorageClasses, databases, secrets, CRDs and external dependencies, and decide what data is authoritative. Use replication for high availability plus independent backups for deletion/corruption/ransomware; replicas alone are not backups.
+
+- GitOps/IaC provisions cluster, IAM, networking, CSI, operators, manifests and policies; securely manage secrets and certificates.
+- Database-native consistent snapshots, WAL/binlog archives and point-in-time recovery; CSI snapshots and file-level backups for PVCs with application quiescing where required. Copy encrypted backups to independent account/region per policy, with retention and access controls.
+- Choose warm standby, pilot light or active-active per RTO/cost and data consistency; use cross-region replication and explicit leader fencing to avoid dual writes.
+- Document restore order (infra, CRDs/operators, storage/data, services, ingress/DNS), failover and failback. Velero/provider backup can restore Kubernetes objects but verify storage separately.
+- Practice in another cluster: simulate AZ/region loss, restore and validate business transactions, checksums, replication lag and recovery timing. Track backup age, success and restore test evidence.
+
+**18. How does HPA work with StatefulSets and application-level metrics?**
+
+HPA can target a StatefulSet through its scale subresource (apps/v1 StatefulSet). It changes desired replica count, not individual resource requests. For stateful workloads use only if application supports safe member addition/removal, rebalance, and replication. Scaling down may preserve PVCs (default behavior, configurable); ordinals and application quorum matter.
+
+For example using a per-pod application metric from Prometheus Adapter (metric name must be exposed by custom.metrics.k8s.io):
+    
+    apiVersion: autoscaling/v2
+    kind: HorizontalPodAutoscaler
+    metadata:
+      name: worker
+    spec:
+      scaleTargetRef:
+        apiVersion: apps/v1
+        kind: StatefulSet
+        name: worker
+      minReplicas: 3
+      maxReplicas: 9
+      metrics:
+      - type: Pods
+        pods:
+          metric:
+            name: requests_per_second
+          target:
+            type: AverageValue
+            averageValue: "100"
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+
+Check kubectl describe hpa worker; kubectl get --raw /apis/custom.metrics.k8s.io/v1beta1 (if installed); verify replicas and app membership. CPU/resource metrics require relevant requests, and external metrics (queue depth) may align better than CPU. Use conservative rate limits, readiness after synchronization, and operator-native logic for databases requiring controlled scale-down.
+
+**19. How can a newly scaled StatefulSet replica serve requests when its PVC is initially empty?**
+
+A new StatefulSet replica gets its own PVC from volumeClaimTemplates (unless an existing ordinal claim is retained and reused). Kubernetes provisions/mounts the volume but does not populate application state. The application or operator must bootstrap the replica before it becomes Ready.
+
+Typical pattern: a headless Service exposes stable addresses such as db-0.db.prod.svc.cluster.local. Existing leader or peers provide an initial snapshot/backfill; the new member joins using native replication, replays transaction logs and catches up. Alternatively restore a verified volume snapshot or seed from object storage using an init container/operator. Use unique identity and secure credentials; avoid starting a new independent primary or serving stale data.
+
+Set a startup probe with realistic recovery tolerance and a readiness probe that checks the replica can safely serve the intended role (e.g. replication lag within threshold). A headless service may publish not-ready addresses for discovery; use a separate client-facing Service that selects ready serving replicas. Inspect kubectl get sts,pvc,pods; kubectl describe pod DB-3; check replication/cluster membership. Scale gradually and validate read/write correctness, failover and data consistency; never assume PVC creation automatically replicates data.
+
+**20. How do you design a stateful Kubernetes platform to survive an availability zone failure without data loss?**
+
+Design for AZ loss at the application and infrastructure layers. Place control plane and worker capacity across at least three AZs when feasible, spread replicas with topologySpreadConstraints/anti-affinity, allocate spare capacity, and use a highly available ingress/LB. Set PDBs for planned evictions, while acknowledging they cannot prevent AZ outages.
+
+For state, use application-native synchronous quorum replication across zones (e.g. 3 voting members with majority writes) or a storage/database service with documented multi-AZ synchronous durability. Route write traffic only to a fenced leader/quorum; some systems must reject writes during partitions to preserve consistency. A single zonal EBS PVC cannot move across AZs; use independent zonal volumes and replicated data or appropriate multi-AZ storage. Verify storage topology via WaitForFirstConsumer and pod placement.
+
+Define "no data loss" as RPO=0 for acknowledged commits under specified failure assumptions; asynchronous replication cannot promise it. Backup independently and test restore for correlated failure. Drill one-zone isolation, measure client errors, replication lag, quorum, capacity and data integrity. Ensure DNS, external dependencies, IAM and encryption are also resilient.
+
+**21. How does elevated etcd latency affect the API server, scheduler and controllers?**
+
+etcd is the persistent coordination store for Kubernetes API state. Slow fsync, saturated disk, peer-network latency, quorum loss or resource contention increases API-server storage request latency. Reads/writes and watches can become slow or fail; API-server in-flight requests/queues increase. The scheduler may struggle to list/watch Pods or persist bindings, while controllers' list/watch and reconciliation loops fall behind. Existing workloads often keep running but replacements, scaling and configuration changes may be delayed.
+
+Check kube-apiserver request duration/error rates, etcd server leader changes, wal fsync and backend commit duration, peer RTT, disk IOPS/latency and DB size. For self-managed clusters use TLS-authorized etcdctl endpoint status --cluster -w table and endpoint health; investigate OS iostat -xz 1, disk space and network. Avoid running heavy snapshots/defragmentation during an outage without a plan; defrag members sequentially and only with healthy quorum. Fix disk provisioning/network/overload, limit excessive list/watch clients and remove unnecessary objects safely. For managed EKS inspect observable API/CloudWatch signals, escalate with provider rather than accessing etcd. Validate API latency, controller queue depth and scheduling recovery.
+
+**22. What happens when a Deployment sharing one PVC scales from one to three replicas?**
+
+When a Deployment scales from one to three, all replicas may mount the same PVC if the template references a fixed claim. Success depends on access mode, CSI driver, node placement and application concurrency.
+
+- RWX: multiple nodes can mount read/write; app must safely coordinate writes (permission/locking/transaction semantics).
+- RWO: typically one node can mount read/write. Multiple pods on the same node may work, but scheduling to different nodes can cause Multi-Attach or mount failures (zonal block storage also restricts placement).
+- RWOP: only one pod can use the claim for supported CSI volumes; extra replicas cannot successfully schedule/mount.
+- ROX: shared reads only, subject to implementation.
+
+Inspect kubectl get pods -o wide; kubectl describe pod PENDING; kubectl get pvc,pv; kubectl get volumeattachment. Check events like FailedAttachVolume, access mode and zone affinity; do not force detach a live writer. If replicas require unique storage, switch to a StatefulSet with volumeClaimTemplates and migration/backup plan. If they require shared data choose RWX file storage or external service. Do not assume replica scaling copies or shards the data.
+
+**23. Explain Custom Resources and CRDs.**
+
+A CustomResourceDefinition (CRD) extends the Kubernetes API with a user-defined kind. A Custom Resource (CR) is an instance of that kind; the API server stores it and supports standard CRUD, validation, RBAC and watches. A controller/operator is optional but needed for active reconciliation into real workloads. Example schema:
+    
+    apiVersion: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    metadata:
+      name: backups.example.com
+    spec:
+      group: example.com
+      scope: Namespaced
+      names:
+        plural: backups
+        singular: backup
+        kind: Backup
+      versions:
+      - name: v1
+        served: true
+        storage: true
+        schema:
+          openAPIV3Schema:
+            type: object
+            properties:
+              spec:
+                type: object
+                properties:
+                  schedule:
+                    type: string
+
+After applying the CRD, create apiVersion: example.com/v1, kind: Backup with metadata.name and spec.schedule. Inspect kubectl get crd backups.example.com; kubectl api-resources --api-group=example.com; kubectl get backups. A controller must implement backup behavior and report conditions. Use structural schemas, version conversion/migration and admission policies as needed; deleting a CRD can delete its custom objects, so back them up first.
+
+**24. How do you configure pod memory requests and limits and troubleshoot memory pressure or OOMKilled?**
+
+Set memory requests from observed working set and scheduling headroom; the scheduler uses requests for node fit. Limits constrain container memory via cgroups; exceeding the enforced limit can trigger OOM killing. A node under pressure may also evict pods (different mechanism), based on eviction thresholds, priority and consumption relative to requests.
+
+Example container fragment:
+    
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "250m"
+      limits:
+        memory: "512Mi"
+        cpu: "1"
+
+Run kubectl describe pod POD; kubectl get pod POD -o jsonpath='{.status.containerStatuses[*].lastState.terminated.reason}'; kubectl top pods --containers; kubectl describe node NODE. Compare container_memory_working_set_bytes, RSS, limit, heap/GC and node available memory over time. OOMKilled/exit 137 can reflect a limit or node OOM (137 alone is not proof); eviction events/MemoryPressure indicate node-level issues. Tune heap below container limit (including native memory), fix leaks, right-size requests/limits and spread capacity. Verify load tests, restart count, latency, memory trends and node pressure; don't blindly increase limits.
+
+**25. How would you configure CPU-based scaling at 70% utilization, distinguishing replica scaling from CPU allocation changes?**
+
+Use a HorizontalPodAutoscaler with CPU utilization target 70%. Utilization is CPU usage divided by requested CPU, averaged over eligible pods, not percentage of the CPU limit or node cores. Set CPU requests on relevant containers and install/verify metrics-server.
+
+    apiVersion: autoscaling/v2
+    kind: HorizontalPodAutoscaler
+    metadata:
+      name: web
+    spec:
+      scaleTargetRef:
+        apiVersion: apps/v1
+        kind: Deployment
+        name: web
+      minReplicas: 2
+      maxReplicas: 10
+      metrics:
+      - type: Resource
+        resource:
+          name: cpu
+          target:
+            type: Utilization
+            averageUtilization: 70
+
+For 4 replicas averaging 105% of request, rough desired replicas = ceil(4 x 105/70) = 6; tolerance, missing metrics and stabilization can alter it. Verify kubectl top pods; kubectl get hpa -w; kubectl describe hpa web and load test. HPA adjusts replica count; to change CPU per pod use resource-spec changes or VPA (avoid competing autoscalers on the same CPU signal unless designed together). Cluster Autoscaler/Karpenter handles node capacity when pods cannot fit. Remove conflicting fixed replica reconciliation from GitOps.
+
+**26. How do you troubleshoot a memory leak in a deployed service?**
+
+A memory leak is retained memory that grows across comparable traffic cycles and does not return to a steady baseline (not merely a high cache or JVM heap reservation). Compare multiple replicas and versions; plot memory working set, RSS, heap, GC, allocations, throughput and container limit over time. Check kubectl top pod POD --containers, kubectl describe pod POD, kubectl logs POD --previous and restart/termination reason.
+
+If suspected, mitigate first: roll back recent release, scale out if helpful, or perform controlled rolling restarts with readiness and enough capacity; preserve diagnostic evidence. Avoid raising limits indefinitely and avoid heap dumps that expose user data or fill disk. In a safe environment reproduce load and use application-native profiling: JVM JFR/heap histogram/dump, Go pprof, Python tracemalloc, Node heap snapshots as appropriate. Compare retained objects and allocation stacks; check unbounded cache, connection leaks, references/listeners, native buffers, goroutines and memory fragmentation. Fix lifecycle or bound caches, test sustained load beyond previous failure window, confirm memory plateaus, GC latency and no OOM/restart. Tune limits to memory footprint plus headroom.
+
+**27. How do you investigate high pod CPU utilization when application logs show no errors?**
+
+High CPU without logged errors often reflects legitimate load, busy loops, inefficient queries/serialization, GC, TLS, retry storms or throttling; absence of errors is not evidence of health.
+
+1. Quantify: kubectl top pods -n prod --containers; kubectl top nodes; compare per-version, node and container CPU to baseline, request rate and latency. Examine CPU usage rate, cgroup throttled periods, runnable threads, HPA status and downstream metrics. Distinguish CPU usage over requests from actual saturation at limits.
+2. Check scope: one pod may be hot due to sticky sessions, partitions or a bad process; all pods may indicate traffic increase or common code/dependency. Compare current and prior revisions, rollout age and traffic.
+3. Use approved low-overhead profiler/APM/traces (JVM JFR, Go pprof, perf where allowed) to find hot functions, busy loops, GC or retries. Use kubectl debug where authorized if container lacks tools; avoid heavy profiling on saturated pods.
+4. Mitigate via scaling, limiting load, rollback or resource tuning; fix root cause, verify cost, CPU/request, p99 latency and error budget after realistic traffic. Don't treat increasing CPU as a permanent fix.
+
+**28. How can a new deployment cause existing pods to fail through resource exhaustion, and how do you prevent it?**
+
+A new Deployment can contend with existing pods during rolling surge or due to underestimated requests, missing limits, memory/ephemeral disk growth, IP exhaustion, CPU throttling or priority preemption. If node memory/disk/PID pressure rises, kubelet may evict workloads; CPU contention can increase latency and trigger aggressive liveness probes. A resource-heavy rollout can also exhaust downstream DB connections.
+
+Check kubectl get events -A --sort-by=.metadata.creationTimestamp; kubectl describe node NODE; kubectl top nodes; kubectl top pods -A --containers; kubectl describe pod FAILED; inspect OOMKilled/Evicted/FailedScheduling and resource/time correlations. Pause/rollback the offending deployment, reduce load, add safe capacity if warranted. Prevent with realistic requests/limits, quotas/LimitRanges, rollout maxSurge sized to headroom, PDBs for eligible evictions, topology spread, HPA and node autoscaling. Reserve system resources, monitor node capacity including pod IPs and ephemeral storage. Separate critical node pools/priority and cap downstream concurrency. Validate concurrent surge load in staging and production canary before full rollout.
+
+**29. How can misconfigured HPA cause cascading failures and how do you prevent them?**
+
+HPA can amplify outages if targets are too aggressive, requests unrealistically low, metrics unreliable, maxReplicas too large, or scale-down too quick. For example, DB latency raises in-flight requests, CPU and retries; HPA adds many pods, each opens connections, exhausting the DB further. Alternatively, transient metric drops remove capacity and trigger oscillation.
+
+Inspect kubectl describe hpa web; kubectl get hpa -w; metrics freshness, current/desired replicas, scaling events, CPU request/usage, downstream saturation and pending pods. Stabilize by limiting requests/retries, restoring backend capacity, capping autoscale range and adjusting scaling behavior; use a verified safe replica floor. Example behavior: scaleUp policies limit percent or pods per 60s; scaleDown stabilizationWindowSeconds: 300 and conservative rates. Configure HPA using a demand signal (RPS/queue or CPU with suitable requests), bounded connection pools and backpressure; never set a fixed replica count from competing GitOps reconciliation. Pair with node autoscaler and test spikes plus dependency failure. Alert on metric unavailable, HPA maxed out, error budget and pending pods.
+
+**30. Why can pods remain Pending after HPA scales a workload?**
+
+HPA computes and writes desired replicas; it cannot create physical capacity or bypass scheduler constraints. A Pending pod may be unschedulable or scheduled but stuck on image pulling, mounts or initialization.
+
+Run:
+    
+    kubectl describe hpa web
+    kubectl get pods -l app=web -o wide
+    kubectl describe pod PENDING
+    kubectl get events --sort-by=.metadata.creationTimestamp
+    kubectl get nodes
+    kubectl get pvc
+
+Read FailedScheduling details: insufficient CPU/memory/ephemeral storage, node selector/affinity, taints, topology spread, pod limit, unbound PVC, zone constraint or unavailable extended resources. Check namespace quotas (may prevent pods being created) and autoscaler logs/events; ensure eligible node pools can expand, cloud quotas/IPs and maximum size permit it, and requests fit instance types. If nodeName exists, investigate ImagePullBackOff, CNI, CSI and init status. Fix the identified constraint rather than reducing resource requests blindly. Verify pods become Ready, autoscaler stabilizes, endpoint count and throughput increase, and no SLO impact remains.
+
+**31. How do you securely inject secrets into Helm charts?**
+
+Never commit plaintext credentials to values.yaml, chart templates, Git or CI logs, and avoid passing secret values on the shell command line. Prefer the chart to reference an existing Kubernetes Secret created by an approved external secret manager, e.g. External Secrets Operator with AWS Secrets Manager/Azure Key Vault/Vault or Secrets Store CSI Driver with workload identity. Use scoped service accounts and least privilege.
+
+Chart values:
+    
+    existingSecret: db-credentials
+
+Deployment template fragment:
+    
+    env:
+    - name: DB_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: {{ .Values.existingSecret | quote }}
+          key: password
+
+Alternatively mount a CSI secret file so the app can reload on rotation; check provider behavior. A GitOps encrypted secret tool (SOPS/Sealed Secrets) can work with restricted decryption keys. Base64 encoding is not encryption; enable encryption at rest, restricted RBAC, audit and rotation. Helm release metadata can store rendered manifests/values, so avoid rendering plaintext secrets through the chart. Verify secret existence/key names and pod readiness without printing secret data. Plan token rotation and app restart/reload without downtime.
+
+**32. How does `kubectl rollout undo` work internally? How do you roll back a Deployment to a specific revision using kubectl?**
+
+Deployment rollout history is typically represented by ReplicaSets and their revision annotations. A rollback selects a retained revision's pod template and reconciles the Deployment toward that template, reusing the old ReplicaSet when possible and updating revision history. It is not an etcd snapshot restore or a reversal of database migrations, Secrets, Services or external resources.
+
+    kubectl rollout history deployment/web -n prod
+    kubectl rollout history deployment/web -n prod --revision=3
+    kubectl rollout undo deployment/web -n prod --to-revision=3
+    kubectl rollout status deployment/web -n prod --timeout=5m
+    kubectl get rs,pods -n prod -l app=web
+
+Without --to-revision it rolls back to the previous retained revision. revisionHistoryLimit controls how many old ReplicaSets are retained; a deleted revision cannot be restored that way. Readiness and rolling strategy determine completion. Validate image digest, readiness and API/DB compatibility; revert associated configuration separately if required. In Argo CD/Flux, rollback by reverting Git to the known-good version or coordinating reconciliation (otherwise drift correction can restore the bad spec). Capture the faulty revision evidence before rollback.
+
+**33. Can a pod run with runAsNonRoot set to true and runAsUser set to 0?**
+
+No, if runAsNonRoot: true is effective and runAsUser: 0 is effective for a particular container, kubelet rejects container creation because UID 0 is root. The Pod object may exist (unless admission rejects it earlier), but the container won't start; describe events typically mention that runAsUser breaks the non-root policy. Container-level securityContext can override pod-level fields. If runAsNonRoot is true and image metadata cannot establish a numeric non-root UID, startup may also be rejected; use an explicit verified numeric UID and image permissions.
+
+Correct example:
+    
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 10001
+      runAsGroup: 10001
+    containers:
+    - name: app
+      image: example/app:1.0
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+
+Use kubectl describe pod POD; check pod and container security contexts. Build the image for non-root, grant needed directory ownership (fsGroup for supported volumes where appropriate), use unprivileged ports, and test readiness. Avoid disabling policy or using root to bypass file permissions.
+
+**34. How do you troubleshoot a database connection failure from a pod?**
+
+Diagnose from the actual workload network and identity, not just a laptop. Check exact exception category: DNS failure, timeout, connection refused, TLS/certificate failure, authentication denied, or too many connections. Inspect app logs and configuration references without displaying passwords.
+
+1. kubectl get pod POD -o wide; kubectl describe pod POD; kubectl logs POD -c app; check effective host/port/database name and mounted secret key names.
+2. From permitted debug container in the same pod/network context: getent hosts DB_HOST or nslookup DB_HOST; nc -vz DB_HOST 5432 (PostgreSQL example); openssl s_client -connect DB_HOST:PORT -servername DB_HOST if direct TLS applies. Use database-aware client to validate auth/TLS securely. Contrast a known working pod.
+3. If in-cluster: kubectl get svc,endpointslice -n DB_NS; check NetworkPolicies and DNS. For RDS/Azure/GCP inspect private DNS, subnet routing, SG/NSG/firewall, DB listener/health and workload IAM. Check connection pools, max_connections, locks, certificate expiry and credentials rotation.
+4. Fix least-privilege rule/config/service endpoint, use bounded retries/backoff, verify real query and transaction flow, latency and connection error rate. Never print secrets or open DB to all networks.
+
+**35. How do you troubleshoot a crashed application when you cannot exec into its pod?**
+
+When an app repeatedly crashes there may be no running container to exec into. Start with preserved evidence:
+    
+    kubectl get pod POD -n prod -o wide
+    kubectl describe pod POD -n prod
+    kubectl logs POD -n prod -c app --previous
+    kubectl logs POD -n prod -c app
+    kubectl get events -n prod --sort-by=.metadata.creationTimestamp
+    kubectl get pod POD -n prod -o yaml
+
+Check init containers, lastState.terminated.reason/exitCode, signal, args/entrypoint, resource limits, probe failures, missing ConfigMap/Secret, mounts, dependency access and image digest. Compare last working ReplicaSet. If still present, an authorized ephemeral container via kubectl debug -it POD --image=APPROVED_DEBUG_IMAGE --target=app can inspect shared network and supported namespaces, though it cannot attach to an exited process. Use kubectl debug --copy-to=web-debug with controlled labels/command or reproduce a copy in an isolated namespace; avoid live writes and production credentials where unnecessary. Mitigate with rollback, then fix image/config/resource/probe and validate fresh pods and logs.
+
+**36. How do you automate rollback of failed Kubernetes deployments?**
+
+Define rollback criteria from readiness/rollout deadline and application SLOs; a Kubernetes Deployment's ProgressDeadlineExceeded condition reports stalled rollout but does not automatically revert it. Use CI/CD orchestration or a progressive delivery controller such as Argo Rollouts/Flagger for metrics-gated promotion.
+
+Example CI logic:
+    
+    if ! kubectl rollout status deployment/web -n prod --timeout=300s; then
+      kubectl rollout undo deployment/web -n prod
+      kubectl rollout status deployment/web -n prod --timeout=300s
+      exit 1
+    fi
+
+Also run smoke/health checks and compare error ratio, latency and business metrics versus baseline. Only roll back an authorized, versioned deployment managed by that pipeline; ensure concurrent changes cannot cause wrong revision and choose known-good digest/revision explicitly in production. For GitOps prefer revert and re-sync the desired commit, or use controller abort to return stable traffic and then revert bad Git state. Preserve logs, notify incident owner, avoid automatic rollback loops, and handle database changes with expand/contract compatibility. Verify stable endpoints, SLOs, and document cause. Test rollback in staging repeatedly.
+
+**37. Does a rolling restart of a single-replica Deployment cause downtime, and what determines the restart sequence?**
+
+A single-replica Deployment can restart without an observable interruption, but it is not guaranteed. With default rolling settings (25% maxSurge rounds up to 1 and 25% maxUnavailable rounds down to 0 for one replica), the controller can create a new pod before removing the old one, provided the new one can schedule and become Available. Once available, the old one is terminated; endpoint updates and in-flight connections require graceful draining. With Recreate or maxUnavailable=1,maxSurge=0, old pod can be removed first, causing downtime.
+
+Use:
+    
+    kubectl rollout restart deployment/web -n prod
+    kubectl rollout status deployment/web -n prod --timeout=5m
+
+For reliability choose multiple replicas across nodes, readiness/startup probes, minReadySeconds, terminationGracePeriodSeconds, maxUnavailable: 0 and maxSurge: 1 (with spare capacity). Confirm correct handling of shared volumes: a sole RWO volume may prevent overlap across nodes, and RWOP forbids overlap. Test external continuous requests; evaluate endpoint propagation, sticky sessions, shutdown/drain and startup duration. A PDB alone does not guarantee no downtime during controller rolling updates.
+
+**38. How do you troubleshoot a failed or partially applied Helm release and roll it back safely?**
+
+Inspect the release before changing it; a failed Helm revision can contain resources already created or changed since Helm is not a transactional database.
+
+    helm list -n prod --all
+    helm status web -n prod --show-resources
+    helm history web -n prod
+    helm get values web -n prod
+    kubectl get pods,svc,pvc -n prod
+    kubectl get events -n prod --sort-by=.metadata.creationTimestamp
+
+Avoid printing secrets from release values/manifests; check RBAC, hooks/jobs, CRDs, scheduling, admission webhooks, chart values and target version. Render the corrected chart with helm template and use helm lint; inspect differences in a safe environment. If known-good revision 4 is retained and data/schema compatible:
+    
+    helm rollback web 4 -n prod --wait --timeout 5m
+    helm status web -n prod
+
+For upgrades use the Helm version's supported rollback-on-failure/atomic option and wait settings (check helm upgrade --help); validate hooks/health. CRDs, persistent data and outside changes may not revert; protect backups and never delete release metadata/PVCs to force success casually. In GitOps restore desired chart/values in Git. Verify readiness, smoke traffic and revision.
+
+**39. How do you troubleshoot pods that cannot be evicted during a node drain?**
+
+Drain respects the eviction API and can stall if a workload's PodDisruptionBudget has disruptionsAllowed=0, another replica is unready, or replacement capacity is unavailable. Also consider DaemonSets, unmanaged Pods, local emptyDir data, finalizers, long termination hooks, and volume detach.
+
+    kubectl get pods -A --field-selector spec.nodeName=NODE
+    kubectl get pdb -A
+    kubectl describe pdb PDB -n NS
+    kubectl describe pod POD -n NS
+    kubectl get events -A --sort-by=.metadata.creationTimestamp
+
+Check desiredHealthy/currentHealthy and replica distribution; restore sick pods, scale workload safely or add nodes, allow replacements to become ready. Cordon then use kubectl drain NODE --ignore-daemonsets --timeout=10m (emptyDir data may require explicit --delete-emptydir-data after checking impact). Unmanaged pods require reviewed handling; --disable-eviction bypasses PDB and --force is not a harmless default. If budget policy legitimately needs a temporary change, coordinate with application owners and restore it afterward; use supported unhealthyPodEvictionPolicy where appropriate. Verify workload availability, stateful data and node maintenance, then uncordon if returning node.
+
+**40. Which KPIs should you validate before retiring old pods after a canary or blue-green deployment?**
+
+Use release gates based on user-facing health rather than pods merely being Running. Compare candidate with stable under comparable traffic mix, region/tenant and time windows.
+
+- Golden signals: success/error rates (5xx, 4xx changes, timeouts), p50/p95/p99 latency, throughput, saturation CPU/memory, throttling, queue lengths, connection pools and restart/readiness.
+- Business KPIs: checkout/payment success, login, job completion, data consistency, dropped messages and database replication lag.
+- Infrastructure: healthy target/endpoint count across AZs, mesh retry/circuit-breaker rates, LB resets and autoscaling headroom.
+- Validate metrics over enough requests/time to detect regressions; synthetic smoke and baseline/error budget thresholds supplement real traffic. E.g. candidate p95 must meet the app SLO, error rate not materially higher than stable, and no business transaction degradation (choose actual thresholds with owner).
+
+Promote canary incrementally, or switch blue-green traffic and retain old ready capacity for a defined observation/drain window. Verify long-lived connections and backward-compatible schema/session state. If gate fails abort or shift to stable and investigate; retire old pods only after both service and data-level checks pass.
+
+**41. How do you investigate intermittent node-induced pod termination despite passing health probes?**
+
+Health probes assess container/app health; they do not prevent node failures, evictions or preemption. Correlate failed pod UID/reason, affected node/zone and timestamps rather than relying on restarted pod name.
+
+    kubectl get pods -A -o wide
+    kubectl describe pod POD -n NS
+    kubectl describe node NODE
+    kubectl get events -A --sort-by=.metadata.creationTimestamp
+
+Look for node Ready toggles, MemoryPressure/DiskPressure/PIDPressure, unreachable/not-ready taints, kubelet heartbeat gaps, OOM/eviction, VM termination or spot interruption, node upgrades and autoscaler scale-down. Check node kubelet/runtime logs and kernel OOM/I/O errors (journalctl -u kubelet, journalctl -u containerd, dmesg under authorized node access), cloud VM/maintenance events, CNI/CSI failures and disk/IP metrics. If pods from different services fail on same node, likely host/platform issue. Cordon unhealthy node, safely drain if workloads can relocate, add capacity or replace node after evidence; do not force evict stateful writers. Prevent via stable node pools, PDBs for planned disruptions, resources/topology spread and alerts on node conditions/termination. Validate sustained healthy node and application SLOs.
+
+**42. How do you upgrade an EKS cluster without downtime? Include updating worker nodes. Include on-premises cluster upgrades and post-upgrade validation.**
+
+An EKS upgrade should be a planned rolling change with no intended downtime, not a guarantee. Check target version, supported upgrade path (typically one minor version step), version skew rules, EKS upgrade insights, deprecated APIs, controllers/CRDs/CSI/CNI/CoreDNS/kube-proxy compatibility and subnet/IP/quota capacity. Back up workloads and data; test in staging. Set multi-replica workloads, readiness, topology spread, PDBs and enough surge capacity; check cluster health. EKS control-plane versions cannot ordinarily be downgraded.
+
+1. Upgrade EKS control plane and monitor the provider operation:
+    
+    aws eks update-cluster-version --name CLUSTER --kubernetes-version TARGET
+    aws eks describe-update --name CLUSTER --update-id UPDATE_ID
+    aws eks describe-cluster --name CLUSTER
+
+2. Upgrade managed node groups to compatible Kubernetes/AMI version (one group at a time):
+    
+    aws eks update-nodegroup-version --cluster-name CLUSTER --nodegroup-name GROUP --kubernetes-version TARGET
+
+Use a new launch template version for custom AMIs as appropriate. Monitor drain/PDB/capacity/health. For self-managed worker groups create target-version nodes, cordon/drain old nodes, then remove after workload validation. Upgrade compatible add-ons following EKS's version-specific order; some need pre-upgrade changes.
+3. On-prem kubeadm: back up etcd/PKI/config, run kubeadm upgrade plan, upgrade control planes sequentially with kubeadm upgrade apply/node per docs, then worker kubeadm/kubelet/kubectl via package manager; cordon/drain/uncordon each and respect version skew.
+4. Validate kubectl get nodes -o wide, kubectl get pods -A, API readiness, DNS/CNI, storage attach, autoscaling, ingress and synthetic/real SLOs. Roll back workloads or traffic to DR if needed, not blindly the control plane. [EKS upgrade](https://docs.aws.amazon.com/eks/latest/userguide/update-cluster.html), [Kubernetes cluster upgrade](https://kubernetes.io/docs/tasks/administer-cluster/cluster-upgrade/).
+
+**43. What are Kubernetes operators?**
+
+An operator is a Kubernetes controller that automates application-specific lifecycle using reconciliation. It commonly watches Custom Resources created from a CRD, compares desired spec with observed state and makes idempotent changes to workloads, services, storage or external systems. It may implement domain-specific tasks such as database bootstrap, replication, backup, failover and upgrades that a generic Deployment cannot manage.
+
+Example: a PostgreSQL operator watches a PostgresCluster CR with spec.instances: 3, creates/maintains StatefulSets or Pods, PVCs and Services, configures primary/replicas and reports status.conditions. An operator should use leader election for HA, scoped RBAC, retries/backoff, owner references/finalizers, status/conditions and supported schema versions; not all operators provide the same features or guarantees.
+
+Inspect kubectl get crd; kubectl api-resources; kubectl get CUSTOM_KIND -n prod -o yaml; kubectl logs deploy/OPERATOR -n OPERATOR_NS; review events and child objects. When a CR is stuck, check status/errors, operator health, permissions, webhooks and controller compatibility. Do not delete a CR/finalizer without understanding deletion semantics and backup implications.
+
+**44. How do you respond to control plane or worker node failure?**
+
+First determine whether failure affects the control plane or data plane; use monitoring, cloud health and independent clients. If an API endpoint is unreachable, rule out DNS/auth/network issues; check API readiness, control-plane components and etcd quorum for self-managed clusters. Existing scheduled workloads may continue while API writes, scheduling and controllers degrade. For managed EKS/AKS/GKE, escalate to provider with evidence and use established DR if availability target requires it. For self-managed, preserve quorum: repair/replace the failed member or recover etcd from verified snapshot only if quorum is lost and recovery procedure calls for it; do not rebuild remaining healthy members blindly.
+
+For worker failure: kubectl get nodes; kubectl describe node NODE; kubectl get pods -A --field-selector spec.nodeName=NODE. Inspect VM health, kubelet/runtime/network/storage. Cordon/drain only as appropriate; when node is unreachable use provider-supported replacement and verify stateful fencing before forced detach. Replica controllers reschedule pods on eligible nodes when eviction/reconciliation occurs. Ensure capacity across zones, check endpoints, PVC attach, DNS and app SLO. Capture postmortem and implement alerts, spare capacity and tested recovery.
+
+**45. How do you ensure high availability in Kubernetes?**
+
+Design HA across system layers, not simply a high replica count.
+
+- Control plane: use managed multi-AZ control plane or multiple API servers behind HA LB and odd-size etcd quorum across failure domains; ensure backup/restore and certificate rotation. One failure should not remove quorum.
+- Data plane: multi-AZ node pools, topology spread/anti-affinity, enough spare capacity and cluster/node autoscaling; Critical Deployments have multiple replicas, appropriate requests, readiness/startup and graceful termination. Use PDBs for planned maintenance and controlled rolling updates (maxUnavailable/maxSurge).
+- Networking/DNS/ingress: redundant CoreDNS and gateways, healthy target routing, resilient network paths, TLS and health checks, and protected IAM/dependencies.
+- Storage: replicated databases or zone-resilient storage per consistency/RPO; backups and tested restores are separate from replication. Avoid single-instance dependencies and zonal PVC assumptions.
+- Operations: monitor SLO, golden signals, capacity, etcd/API, node conditions, backups and dependencies. Run failure drills, including node and AZ loss, and verify continuous client transactions, RTO/RPO and recovery. Multi-region DR is needed when region failure exceeds accepted risk.
+
+**46. How do you optimize AKS costs?**
+
+Begin with Azure Cost Management export and per-namespace workload usage/requests, e.g. kubectl top nodes, kubectl top pods -A --containers plus historical Prometheus/Container Insights data. Attribute spend to node pools, AKS tier, managed disks, network egress/LBs, observability and idle capacity. Right-size based on P95/P99 utilization and SLO, not a single snapshot.
+
+- Use requests informed by load testing and VPA recommendations; HPA/KEDA scales demand, Cluster Autoscaler scales eligible pools. Choose appropriate VM sizes/architecture and separate system and application pools. Use Spot pools only for interruption-tolerant workloads via taints/affinity, with reliable capacity for critical services. Consider reserved capacity/savings plans for predictable usage after verifying terms and actual utilization.
+- Avoid idle dev/test pools and oversized disks, clean orphaned resources only after ownership and retention checks, tune disk tier/volume lifecycle, LB and cross-zone/region traffic, logging ingestion and retention.
+- Review namespaces/quotas/showback and use scheduled scale-down for nonproduction while preserving required system services. Evaluate cost per request, node bin-packing, pending pods, p99 and error budget before and after, and commit sustainable configuration in IaC. No cost reduction should quietly weaken reliability or security.
+
+**47. How do you coordinate startup dependencies between workloads?**
+
+Kubernetes does not ensure arbitrary cross-Deployment startup order. Workloads should tolerate dependencies being unavailable at startup or later. Use DNS Services for stable names, client retry with exponential backoff/jitter and bounded timeouts, circuit breakers and readiness probes to keep unavailable replicas out of serving endpoints. Use startup probes for slow initialization and liveness for genuinely unrecoverable app failure, not transient remote dependency outage.
+
+Init containers are appropriate for deterministic prerequisites such as waiting for a bounded migration result or local configuration; do not block forever:
+    
+    initContainers:
+    - name: wait-for-db
+      image: busybox:1.36
+      command: ["sh", "-c", "for i in $(seq 1 30); do nc -z db 5432 && exit 0; sleep 2; done; exit 1"]
+
+TCP availability alone is not proof of app/schema readiness; use app-specific authenticated health checks where appropriate. Run DB migrations as a separate versioned, idempotent Job with locking and appropriate CI/GitOps sync ordering; don't run non-idempotent migrations in every replica. StatefulSet OrderedReady controls ordinals within a set only. Inspect kubectl describe pod POD and init-container logs; test dependency restart/failover as well as initial deploy.
+
+**48. What happens when one of three Kubernetes control plane nodes fails?**
+
+If a three-member etcd cluster loses one member, two remain, which is a majority (quorum = floor(3/2)+1 = 2). A healthy two-member majority can elect/maintain its leader and accept writes; API traffic can continue through surviving API servers when the HA load balancer removes the failed one and other control-plane services retain leadership. If the failed node hosted an active leader, a short election interruption is possible. This assumes etcd members actually map to the three failure domains; external etcd layouts may differ.
+
+Existing workers generally continue; monitor API availability, controller/scheduler leader elections, etcd endpoint status/leader changes and LB target health. With self-managed etcd check authorized etcdctl endpoint health --cluster and member list; repair the failed node or safely replace that member using documented procedure, keeping quorum. Do not remove healthy members or introduce duplicate identities; if another member fails, writes lose quorum and reconciliation usually stops. Keep etcd snapshots/PKI secured, test restore, and ensure capacity across failure domains. Managed control-plane repair belongs to the cloud provider.
+
+**49. How do you troubleshoot an unhealthy EKS node group before deploying workloads? Include preventive steps after diagnosing an unhealthy node group.**
+
+Check EKS managed node group status and issue codes before deploying:
+    
+    aws eks describe-nodegroup --cluster-name CLUSTER --nodegroup-name GROUP --query 'nodegroup.{Status:status,Issues:health.issues,ASG:resources.autoScalingGroups,Subnets:subnets}'
+    kubectl get nodes -o wide
+    kubectl get pods -n kube-system -o wide
+
+If NodeCreationFailure or no nodes, inspect EC2/ASG activity, launch template AMI/user data/bootstrap logs, IAM node role and access entry/aws-auth authorization appropriate to cluster auth mode, endpoint access, subnet routes/NAT or VPC endpoints, security groups and DNS. Confirm free subnet IPs, instance quota/capacity and sufficiently compatible kubelet/AMI. For registered NotReady nodes inspect kubectl describe node NODE; aws-node/kube-proxy/CSI pods and kubelet/containerd logs, CNI capacity, time sync, disk and certificate errors. Validate nodes can join and pull images without broadening network/IAM excessively.
+
+Remediate by correcting IaC, replacing bad instances/nodes with a compatible managed group after safe draining if necessary. Prevent with preflight subnet/IP/IAM/AMI checks, staging node group canary, alarms for nodegroup health, NotReady, CNI IP utilization and ASG launch errors. Confirm all intended nodes Ready across AZs, system DaemonSets ready, sample pod DNS/image/network/storage tests and autoscaling before production workloads.
+
+**50. How do you diagnose intermittent health check failures in AKS?**
+
+Correlate failures by probe type, endpoint, node and time. A Kubernetes readiness/startup/liveness probe is different from Azure Load Balancer or Application Gateway health checks; identify which is failing first. Check kubectl describe pod POD, kubectl logs POD -c app --previous, kube events, kubectl get endpointslice and node conditions. Examine probe path, timeout, interval, HTTP vs HTTPS, port and whether it depends on unstable remote services.
+
+For external probes inspect Azure Monitor LB/AppGW backend health, probe config, NSG/UDR/firewall and CNI; test the exact probe path locally in pod and through Service/ingress using matching Host/SNI. Check AppGW with az network application-gateway show-backend-health -g RG -n APPGW; for AKS service LB inspect health probe annotations/config, healthCheckNodePort and externalTrafficPolicy: Local. Intermittent issues may correlate to one node/AZ, rolling termination, CPU throttling, GC pauses, DNS, SNAT exhaustion, or backend latency. Compare percentiles and trace samples. Fix health logic or bottleneck rather than blindly increase timeouts; set startup protection and realistic thresholds, run rolling-load tests and verify stable backend health, readiness and SLO.
+
+**51. How do you investigate recurring ten-second latency spikes every fifteen minutes in AKS without recent code changes?**
+
+A precise 15-minute periodicity suggests a scheduled or lifecycle event rather than assuming a new code deploy. Establish a baseline using timestamped p95/p99, request traces and per-zone/node/pod metrics. Determine if the 10-second spike is in gateway, service mesh, DNS, app, DB or network by comparing TTFB and trace spans; check if all routes/pods spike or a subset.
+
+- Check kubectl get cronjob -A; jobs/events aligned to UTC timestamps, scheduled maintenance, backups, autoscaler, log/metrics collection, certificate/token refresh and DNS/cache TTL behavior. Compare Azure Activity Log, AKS node/VMSS events, Azure Monitor and dependency metrics.
+- Inspect CPU throttling, memory/GC, disk I/O, network/SNAT connections, node drops, DNS failures, DB scheduled jobs/locks and connection pool renewal. Profile only where approved; capture traces before/after an expected spike.
+- Validate hypotheses one at a time in staging or through safe isolation: stagger a known periodic job, adjust pool limits/cache or add capacity; don't disable maintenance/security based on correlation alone. If vendor network suspected, document timestamps, regions, node IDs and traces for support.
+- Measure multiple 15-minute windows after mitigation, verify p99 and business transactions; document causal evidence and alerts.
+
+**52. How do you perform zero-downtime database migrations in distributed applications?**
+
+Use expand-and-contract and deploy schema changes separately from application versions so old and new code can run concurrently.
+
+1. Expand: additive nullable columns/tables/indexes or compatible fields; use online DDL where the database supports it. Avoid long locks and destructive changes. Back up and test restore; rehearse on realistic data with lock/replication monitoring.
+2. Migrate: deploy application version that tolerates both schemas, optionally dual-write with idempotency and consistency checks; backfill in throttled batches, checkpoint progress and compare row counts/checksums. For distributed systems handle event compatibility and transactional outbox/CDC when appropriate.
+3. Cut over: use feature flags or staged canary/blue-green, route reads/writes carefully; verify data integrity, query latency, error rate, replication lag and business flows. Keep old path compatible during rollback window.
+4. Contract only after all old clients are retired and verified (drop legacy column/index or remove old writes in later release). Use a versioned migration Job/pipeline with locking and least privilege, not a migration launched simultaneously in every Pod.
+
+If deployment fails, revert application/feature flag against compatible schema; destructive schema rollback can lose data, so plan forward fix or tested PITR/restore with business owners. No zero-downtime claim without validation.
+
+**53. How do you diagnose a NotReady worker node beyond basic kubectl checks when the other 29 nodes are healthy?**
+
+One bad worker among 30 suggests a host-specific issue; establish comparison with healthy nodes in the same pool/zone. Inspect Ready reason, last heartbeat, lease, taints and conditions:
+    
+    kubectl describe node NODE
+    kubectl get lease NODE -n kube-node-lease -o yaml
+    kubectl get pods -A --field-selector spec.nodeName=NODE
+    kubectl get events -A --sort-by=.metadata.creationTimestamp
+
+If authorized for node access, collect:
+    
+    systemctl status kubelet containerd
+    journalctl -u kubelet --since "-30min"
+    journalctl -u containerd --since "-30min"
+    df -h; df -i; free -m; uptime
+    dmesg -T | tail -100
+    ip addr; ip route
+
+Use crictl info/ps to check runtime. Check certificate expiration/time sync, connectivity/TLS to API endpoint and DNS, CNI logs/IP allocation, storage IO/pressure and VM NIC/syslog/cloud health. Compare kubelet/runtime versions, routes/security rules and resource use. Cordon node, gracefully drain after checking PDB/local data and stateful fencing; repair or replace using node-group procedure, not blind restarts of all 30 nodes. Verify node Ready, network/runtime health, workload rescheduling and events; monitor recurrence.
+
+**54. What prerequisites and infrastructure decisions are needed when migrating a monolith to Kubernetes microservices?**
+
+Before migration, inventory the monolith's boundaries, dependency graph, database ownership, traffic profiles, session/storage, release coupling, security/compliance and SLO/RPO/RTO. Decide whether splitting is justified versus first containerizing the monolith; Kubernetes does not automatically make microservices reliable.
+
+- Platform: select managed EKS/AKS/GKE or on-prem based on operational needs, regions and account/VPC topology; private subnets/CNI/IP sizing, node types/autoscaling, registry, ingress/Gateway/TLS/DNS, RBAC/workload identity, secrets, policy, network segmentation, storage/CSI and DR.
+- Application: define bounded services/APIs, ownership, resilience (timeouts, idempotency, retries), externalize sessions, dependency discovery, independent data migration/consistency, queues where helpful, resource requests/limits and probes.
+- Delivery: IaC, versioned images, CI quality/security scans/SBOM, Helm/Kustomize, GitOps, progressive delivery and rollback. Build observability (logs/metrics/tracing and per-service SLO), on-call/runbooks and cost controls.
+- Migration: strangler pattern, route selected features through new services gradually; compare functionality/performance/data, canary and keep compatible rollback. Test staging, load/chaos, schema migration and DR. Avoid big-bang cutover or shared database disruption without explicit plan.
+
+**55. How do you troubleshoot a failing or terminating application pod in GKE during deployment?**
+
+On GKE inspect failing pod and Deployment revision before changing it:
+    
+    kubectl get pods -n prod -o wide
+    kubectl describe pod POD -n prod
+    kubectl logs POD -n prod -c app --previous
+    kubectl get events -n prod --sort-by=.metadata.creationTimestamp
+    kubectl describe deployment web -n prod
+    kubectl rollout status deployment/web -n prod --timeout=2m
+
+For Pending check FailedScheduling, node capacity, affinity/taints and PVC. For ImagePullBackOff check image digest/Artifact Registry permissions and network. CrashLoopBackOff: examine termination reason/exit code, config, dependencies, entrypoint and probes; OOMKilled compare memory metrics/limits. For Terminating, inspect deletionTimestamp, finalizers, preStop/terminationGracePeriod, volume detach and node reachability; avoid force deletion, especially stateful pods, until writer is fenced. Review GKE Cloud Logging and Metrics (kubelet/container logs, node pool events), IAM/Workload Identity Federation, CNI and GKE release/upgrade events. Standard versus Autopilot changes node access and resource policy. Mitigate by rolling back known-good image/config or safely replacing unhealthy node through GKE. Verify readiness, endpoints, external calls and stability. [GKE CrashLoopBackOff guidance](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/crashloopbackoff-events).
+
+**56. Describe how you optimized Kubernetes deployment configurations and your role.**
+
+Use STAR (Situation, Task, Action, Result) and describe only work you actually performed; the following is a practice scenario to adapt, not claimed personal experience.
+
+Situation: An application experienced slow deployments and latency spikes because resource settings were inconsistent, readiness inaccurate and replicas unevenly distributed. Task: improve rollout safety and capacity utilization without reducing reliability. Action: collect workload metrics and baseline deployment time, p95 latency, error rate, restarts and resource usage. Set right-sized requests/limits; add startup/readiness probes, graceful shutdown, rolling strategy maxSurge: 1/maxUnavailable: 0 and enough capacity; distribute pods across nodes/zones, add HPA and PDB, and standardize Helm values by environment. Commit via reviewed GitOps workflow, test load and rollback, and monitor rollout metrics. Commands: kubectl top pods --containers; kubectl describe hpa web; kubectl rollout status deploy/web; kubectl get endpointslice. Coordinate with app owners and SREs on thresholds and rollback.
+
+Result: compare measured before/after values for deployment duration, error ratio, p95, OOM/restarts and resource cost; cite actual measured figures only. Explain what you personally owned, one challenge, trade-off and what you would improve next. If this was a lab, say so directly.
+
+**57. How do you troubleshoot an application inaccessible to end users despite configured Ingress?**
+
+Trace every hop from public client to app. "Ingress configured" does not ensure controller exists, load balancer provisioned, route accepted or backend healthy.
+
+    dig +short app.example.com
+    curl -sv https://app.example.com/path
+    kubectl get ingress -n prod -o wide
+    kubectl describe ingress web -n prod
+    kubectl get ingressclass
+    kubectl get svc,pods,endpointslice -n prod
+    kubectl get events -n prod --sort-by=.metadata.creationTimestamp
+
+Check DNS points to correct public LB and port 443/80 is reachable; test with curl --resolve app.example.com:443:LB_IP https://app.example.com/path when IP known. Confirm certificate/SNI/hostname, rules/pathType/rewrite and correct IngressClass/controller reconciliation. Inspect cloud target health, SG/NSG/firewall/WAF, subnet scheme and LB listeners. Validate Service selector/ports/targetPort, ready EndpointSlices and app binds correct address. From permitted debug pod curl the Service and Pod with the real path/Host; review NetworkPolicy, mesh mTLS, DNS and backend logs. 404 often route mismatch; 502/503 often upstream/endpoint issue; 504 timeout; 403 auth/WAF; connection timeout may be firewall/routing. Fix only failing hop, reconcile GitOps, check external and internal synthetic tests, TLS, metrics and business transactions.
+
+> Coverage: 191 of 191 question groups. Complete (18 Beginner, 116 Intermediate, 57 Advanced).
+
+#### Additional official technical references
+
+- [Kubernetes debugging pods](https://kubernetes.io/docs/tasks/debug/debug-application/debug-pods/)
+- [Horizontal pod autoscaling](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/)
+- [Pod disruptions and eviction](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/)
+- [Istio multicluster traffic management](https://istio.io/latest/docs/ops/configuration/traffic-management/multicluster/)
+- [Azure Application Gateway ingress troubleshooting](https://learn.microsoft.com/en-us/troubleshoot/azure/application-gateway/ingress-controller-troubleshoot)
+- [Amazon EKS managed node groups](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html)
