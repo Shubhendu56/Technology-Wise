@@ -266,4 +266,84 @@ In Azure Pipelines, YAML pipelines define stages/jobs/steps as code; classic bui
 
 Continuous integration automatically builds and tests changes frequently. Continuous delivery keeps validated artifacts ready for release, often with production approval; continuous deployment automatically releases every qualifying change. Example: commit triggers tests, image build, scan, registry push, staging deployment and smoke tests, followed by approved production rollout. Monitor deployment health and roll back to a known-good immutable version if needed.
 
-> Coverage: 66 of 643 question groups. Remaining questions pending.
+**67. What are best practices for pipeline as code in large distributed teams?**
+
+Store pipeline definitions alongside code, require pull-request review and CODEOWNERS for shared templates, pin dependencies and action revisions, and version reusable workflows. Separate build from deployment, promote immutable artifacts, use short-lived OIDC credentials and environment approvals. Isolate runners by trust boundary, cache only reproducible dependencies, and publish test/security evidence. Measure lead time and failure rate; roll out shared template changes gradually with compatibility tests.
+
+**68. What is an application pipeline?**
+
+An application pipeline automates the path from source changes to a deployable and validated application. Typical stages are checkout, dependency restore, lint, unit tests, build, security checks, artifact publication, staging deployment, smoke tests and production promotion. For example Maven `mvn verify` produces a tested Java artifact, Docker packages it and a GitOps change promotes its digest to Kubernetes. Fail early and retain logs and artifacts for diagnosis.
+
+**69. What is a matrix strategy in GitHub Actions?**
+
+A matrix expands one job into combinations of parameters. In GitHub Actions set `strategy.matrix` to e.g. `os: [ubuntu-latest, windows-latest]` and `node: [20, 22]`, then use `runs-on: ${{ matrix.os }}` and pass `matrix.node` to setup-node. This produces four jobs. Use include/exclude, max-parallel and fail-fast to control coverage and cost; avoid concurrent deployment jobs targeting the same environment.
+
+**70. Explain the structure of a GitHub Actions workflow file.**
+
+Workflow YAML lives in `.github/workflows/`. Top-level keys include name, on, permissions, env, concurrency and jobs. Each job declares runs-on, optional needs, strategy and steps. Steps use `uses` for actions or `run` for shell commands. Example trigger `on: [push, pull_request]`; a build job checks out code and runs tests. Use explicit least-privilege permissions, environment protection and pinned action SHAs. Inspect logs in the Actions tab.
+
+**71. What is CyberArk and how do you integrate it into CI/CD pipelines?**
+
+CyberArk provides privileged access and secrets management. A pipeline can authenticate a workload identity to an approved CyberArk secrets service (such as Conjur), retrieve only the necessary secret at runtime and use it without persisting it in source, logs or artifacts. Configure policy mapping, TLS, audit and rotation; prefer short-lived credentials where available. Test unauthorized retrieval and rotation. Exact integration depends on the deployed CyberArk product and authentication method.
+
+**72. What is GitHub Actions and how does it work?**
+
+GitHub Actions is event-driven automation integrated with GitHub. Events such as pushes, pull requests and workflow_dispatch trigger workflows; jobs execute on hosted or self-hosted runners, with steps running commands or reusable actions. Jobs can exchange artifacts and outputs and depend on one another via needs. For CI, run tests on PRs and publish an image only after approved merges; use environments and OIDC for deployment. Diagnose failures from job logs and exit codes.
+
+**73. Explain GitLab CI rules and your GitLab experience.**
+
+GitLab CI `rules` evaluates entries in order and uses the first match to decide whether a job is included and with what attributes. Example `rules: [{if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH', when: manual}, {when: never}]` makes a job manual on the default branch only. Use workflow:rules to avoid duplicate pipelines, and changes to select affected components. A practical example is testing merge requests and deploying protected branches with approvals; describe only experience actually performed.
+
+**74. Explain pipeline steps for Angular, Java or .NET applications.**
+
+Angular: `npm ci`, lint/test, `npm run build`, publish dist output or package in an Nginx image. Java: `mvn -B verify` or Gradle build, publish JAR and package in a runtime image. .NET: `dotnet restore`, `dotnet test`, `dotnet publish -c Release`, package published output. In each case pin SDK versions, scan dependencies and images, publish immutable artifacts, deploy to staging, test health and promote the same artifact to production.
+
+**75. What is MongoDB and how does replica-set high availability work?**
+
+MongoDB is a document database storing BSON documents. A replica set elects a primary for writes and replicates its oplog to secondaries. A voting majority is needed to elect a primary; deploy three data-bearing members across failure domains where practical. Use majority write concern when durability requires it, configure clients with replica-set discovery and retry behavior, and monitor replication lag. Inspect `rs.status()` and `rs.printSecondaryReplicationInfo()` in mongosh. Replication does not replace backups.
+
+**76. What is Identity-Aware Proxy (IAP) in GCP?**
+
+GCP Identity-Aware Proxy enforces identity-based access to supported applications and TCP resources without exposing them directly to the public internet. Enable IAP on the supported backend, grant authorized users/groups the appropriate IAP role and restrict direct backend access. For VM SSH use `gcloud compute ssh VM --zone=ZONE --tunnel-through-iap` with appropriate IAM and firewall configuration. Validate denied access and application authorization separately.
+
+**77. Explain VPC connectivity in GCP (source wording: VPC connect).**
+
+GCP VPCs are global networks with regional subnets. Connect networks using VPC Network Peering for private connectivity (non-transitive), Shared VPC for centralized network administration, Cloud VPN or Interconnect for hybrid connectivity, and Private Service Connect for private service endpoints. Select based on routing, ownership, overlap and security requirements. Inspect `gcloud compute networks peerings list --network=NETWORK` and routes/firewall policies. Avoid overlapping CIDRs and verify DNS resolution.
+
+**78. What are git stash and git stash pop?**
+
+`git stash push -m 'work in progress'` temporarily saves tracked working-tree and index changes; add `-u` to include untracked files. `git stash list` shows entries; `git stash apply stash@{0}` restores without removing the entry, while `git stash pop` applies and drops it on success. Conflicts may leave the stash intact; resolve them before dropping it. Stash is local and not a substitute for a durable commit.
+
+**79. Compare git pull and git fetch, including their internal operations.**
+
+`git fetch origin` downloads objects and updates remote-tracking refs without integrating changes into the current branch. `git pull` fetches then integrates the configured upstream using merge or rebase depending on flags/configuration; `git pull --ff-only` refuses divergent histories. Inspect `git log HEAD..origin/main --oneline` after fetch. Prefer fetch when reviewing incoming changes before modifying your working branch.
+
+**80. What is git cherry-pick and how do you use it?**
+
+`git cherry-pick SHA` applies the changes introduced by a selected commit onto the current branch, creating a new commit. Example: switch to a release branch, cherry-pick a tested bugfix from main, resolve conflicts and run `git cherry-pick --continue`, or cancel with `--abort`. Use `-x` to record provenance for public backports. Avoid duplicating changes unnecessarily; merge commits require explicit mainline selection.
+
+**81. Compare Git merge and rebase; explain when to use rebase, with main and feature branch examples.**
+
+Merge integrates histories, creating a merge commit when needed; rebase replays commits onto a new base, producing new commit IDs. Example `git switch feature; git fetch origin; git rebase origin/main` updates a private feature branch; resolve conflicts with `git rebase --continue`. Alternatively `git merge origin/main` preserves history. Avoid rebasing shared published branches without agreement; if necessary use `--force-with-lease` only on authorized feature branches.
+
+**82. What is Git squash?**
+
+Squashing combines multiple commits into one logical commit. On a private feature branch use `git rebase -i HEAD~3`, keep the first commit as pick and mark subsequent commits squash or fixup. Alternatively `git merge --squash feature` stages combined changes for a new commit. This improves review history but loses individual commit boundaries in the resulting branch. Do not rewrite shared history without coordination.
+
+**83. What is git checkout and how is it used?**
+
+`git checkout` switches branches or restores paths depending on arguments. `git checkout feature` switches to feature; `git checkout -b feature` creates and switches; `git checkout -- file` discards unstaged changes to that file. Modern commands `git switch` and `git restore` separate these operations. Check `git status` before restoring; checking out a commit directly produces detached HEAD.
+
+**84. Explain AWS CodeCommit workflow and the purpose of appspec.yml in deployment.**
+
+CodeCommit is an AWS managed Git repository service. With an existing authorized repository, configure supported Git authentication, clone, branch, commit, push and open a pull request; CI can consume repository events. `appspec.yml` belongs to CodeDeploy rather than Git itself: for EC2/on-premises deployments it defines files, permissions and lifecycle hooks; ECS deployments describe target task definition and traffic routing information. Validate platform-specific schema and hook failures in CodeDeploy logs.
+
+**85. Explain Git push and pull commands.**
+
+`git push origin feature` uploads local commits and updates the remote branch if permitted; `git push -u origin feature` also configures upstream tracking. `git pull --ff-only` fetches and fast-forwards the current branch when possible. Non-fast-forward push rejection means remote history has diverged; fetch and integrate rather than blindly force pushing. Protect main and use reviewed pull requests.
+
+**86. What are Git tags used for?**
+
+Tags identify specific commits, commonly release versions. Create an annotated tag with `git tag -a v1.2.0 -m 'Release 1.2.0'` and publish with `git push origin v1.2.0`. Lightweight tags are simple refs; annotated tags include metadata and can be signed. CI can trigger on version tags to publish artifacts. Treat released tags as immutable and verify signed tags with `git tag -v` where required.
+
+> Coverage: 86 of 643 question groups. Remaining questions pending.
