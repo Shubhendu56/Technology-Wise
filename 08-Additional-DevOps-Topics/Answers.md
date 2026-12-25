@@ -206,4 +206,64 @@ ExpressRoute provides private connectivity between on-premises networks and Micr
 
 In Azure DevOps create a project, connect a Git repository, choose Pipelines > New pipeline, select repository and YAML template, then review and commit azure-pipelines.yml. Configure an agent pool, triggers, build/test steps and artifact publishing. For deployment configure a least-privilege service connection, environment approvals and separate deployment stage. Example first step: `script: echo Build started`. Run manually, inspect logs and validate branch policies and secret handling before enabling production deployment.
 
-> Coverage: 51 of 643 question groups. Remaining questions pending.
+**52. What is the purpose of an Azure Log Analytics workspace?**
+
+An Azure Log Analytics workspace is a central logical store for Azure Monitor Logs. Diagnostic settings, agents and data collection rules route telemetry into tables, which you query using Kusto Query Language (KQL). Example: `Heartbeat | summarize LastSeen=max(TimeGenerated) by Computer`. Configure retention, RBAC, ingestion budgets and alerts; a workspace is not itself an agent.
+
+**53. What is PDP in Kubernetes? (Original acronym unclear; may refer to PDB.)**
+
+PDP is not a standard Kubernetes workload resource acronym. If the interviewer means PodDisruptionBudget (PDB), it limits voluntary evictions using minAvailable or maxUnavailable. Example: `kubectl create pdb api --selector=app=api --min-available=2`. Check `kubectl get pdb` before draining. If PDP means policy decision point, it evaluates authorization policies; clarify the context rather than conflating the two.
+
+**54. Compare Azure Application Gateway and Front Door.**
+
+Application Gateway is a regional layer-7 HTTP(S) reverse proxy with routing and optional WAF, commonly deployed into a virtual network. Front Door is a global edge HTTP(S) service providing global routing, acceleration, caching and optional WAF. Use Front Door for multi-region public applications and Application Gateway for regional ingress or private backend integration. They can be combined; validate origin security, health probes and TLS.
+
+**55. What is Azure Boards and what components does it contain?**
+
+Azure Boards tracks work using work items, backlogs, Kanban boards, sprint taskboards, queries and dashboards. Work item types depend on process template (Agile, Scrum, Basic or CMMI). For example, link a bug to a pull request and build, assign it to a sprint and track acceptance criteria. Configure area paths for teams and iteration paths for scheduling.
+
+**56. What are deployment groups in Azure DevOps?**
+
+Deployment groups in Azure DevOps classic release pipelines are collections of target machines registered with deployment agents. Tags select subsets of machines for rollout. Install the agent using the generated registration script and appropriate scoped credentials, then configure a deployment group job. For YAML pipelines, prefer environments with VM resources and deployment jobs where applicable. Protect production approvals and agent identities.
+
+**57. What is Maven and what types of repositories does it use?**
+
+Maven is a Java build and dependency-management tool driven by pom.xml. It uses a local repository (usually ~/.m2/repository), remote repositories such as Maven Central, and private hosted or proxy repositories such as Nexus. `mvn dependency:tree` shows resolved dependencies; `mvn clean verify` builds and verifies the project. Configure private mirrors and credentials in settings.xml rather than committing secrets.
+
+**58. Explain the Maven build lifecycle.**
+
+Maven has clean, default and site lifecycles. Default phases include validate, compile, test, package, verify, install and deploy. Invoking a phase runs earlier phases in that lifecycle; plugin goals implement actual work. `mvn clean verify` cleans previous outputs and runs verification; `mvn deploy` additionally publishes to a configured remote repository. A test failure should stop publication.
+
+**59. Explain pre-build, build and post-build stages and when to publish artifacts to Nexus or Artifactory.**
+
+Pre-build validates source, restores dependencies and checks configuration. Build compiles, tests and packages a versioned artifact. Post-build performs integration/security checks, publishes reports and promotes approved artifacts. Publish a JAR to Nexus or Artifactory after required checks using `mvn deploy` with configured distributionManagement and credentials. Promote the same immutable artifact rather than rebuilding per environment.
+
+**60. Explain the Maven release process.**
+
+Choose a release version, ensure a clean working tree and passing tests, update version metadata, create a tag, publish signed or verified artifacts and advance the development version. Maven Release Plugin supports `mvn release:prepare` and `mvn release:perform`; configure SCM and credentials first. Alternatively use CI-controlled versioning and `mvn deploy`. Never overwrite an immutable release; fix failures with a new version or approved rollback.
+
+**61. What is the purpose of dependencyManagement in a Maven POM?**
+
+dependencyManagement centralizes dependency versions, scopes and exclusions inherited by child modules; it does not add a dependency by itself. A child declares the dependency under dependencies without a version when managed. Import a BOM with type pom and scope import to align library versions. Inspect `mvn help:effective-pom` and `mvn dependency:tree` to verify resolution. Plugin versions belong in pluginManagement.
+
+**62. What is artifact management and which tools have you used?**
+
+Artifact management stores, versions, secures and distributes build outputs such as JARs, container images and packages. Nexus Repository and JFrog Artifactory are common examples; ECR is a container registry. A practical workflow publishes a versioned artifact with checksum, scans it, promotes it and deploys by immutable version or digest. Describe only tools actually used in an interview; these examples are illustrative.
+
+**63. What is JFrog Xray?**
+
+JFrog Xray analyzes artifacts and dependencies for known vulnerabilities and license-policy violations, integrating with Artifactory and CI. Configure watches and policies, scan build information or repositories, and block promotion according to severity and approved exceptions. Investigate dependency paths and fixed versions; rescan after remediation. Scanning is not proof that an artifact has no vulnerabilities.
+
+**64. Compare a GitHub source repository with a JFrog artifact repository.**
+
+GitHub source repositories store version-controlled source, history, branches and pull requests. JFrog Artifactory repositories store distributable binaries and packages, supporting formats such as Maven and Docker, retention and promotion. CI checks out source, builds and publishes a versioned artifact; CD consumes that artifact. GitHub also offers package hosting, but source Git repositories and binary repositories serve different purposes.
+
+**65. Explain pipeline types, variables, agents and parallel jobs.**
+
+In Azure Pipelines, YAML pipelines define stages/jobs/steps as code; classic build/release pipelines use UI definitions. Variables provide configuration, with secret variables protected and runtime versus compile-time syntax distinguished. Agents execute jobs on Microsoft-hosted or self-hosted machines. Parallel jobs determine concurrent execution capacity; independent jobs may run simultaneously when capacity permits. Use dependencies and conditions for ordering, and inspect agent pool and job quota when jobs queue.
+
+**66. Explain CI/CD briefly.**
+
+Continuous integration automatically builds and tests changes frequently. Continuous delivery keeps validated artifacts ready for release, often with production approval; continuous deployment automatically releases every qualifying change. Example: commit triggers tests, image build, scan, registry push, staging deployment and smoke tests, followed by approved production rollout. Monitor deployment health and roll back to a known-good immutable version if needed.
+
+> Coverage: 66 of 643 question groups. Remaining questions pending.
