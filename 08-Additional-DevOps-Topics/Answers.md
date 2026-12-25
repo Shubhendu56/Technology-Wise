@@ -346,4 +346,84 @@ CodeCommit is an AWS managed Git repository service. With an existing authorized
 
 Tags identify specific commits, commonly release versions. Create an annotated tag with `git tag -a v1.2.0 -m 'Release 1.2.0'` and publish with `git push origin v1.2.0`. Lightweight tags are simple refs; annotated tags include metadata and can be signed. CI can trigger on version tags to publish artifacts. Treat released tags as immutable and verify signed tags with `git tag -v` where required.
 
-> Coverage: 86 of 643 question groups. Remaining questions pending.
+**87. Explain types of Git branches and trunk-based development.**
+
+Common conventions include main (integration), feature (short-lived changes), release (stabilization) and hotfix (urgent fixes). Git itself does not assign branch types. Trunk-based development integrates small changes into main frequently, using short-lived branches, automated checks and feature flags. For example, `git switch -c feature/healthcheck`, commit a small change and open a reviewed PR. Protect main and keep it deployable.
+
+**88. Compare git push --force-with-lease and --force.**
+
+`--force` overwrites a remote ref even if another contributor updated it. `--force-with-lease` checks the expected remote ref before overwriting; prefer it after rebasing a personal branch. Example: `git fetch origin` then `git push --force-with-lease origin feature`. For stronger protection specify the expected SHA explicitly, because background fetches can change tracking refs. Never rewrite shared main without coordination.
+
+**89. What is a stale Git branch?**
+
+A stale branch is a branch no longer actively maintained or substantially behind its integration branch; Git has no universal age threshold. Inspect `git branch -r --merged origin/main` and `git log -1 origin/feature`. Confirm ownership and whether changes were merged or superseded before deleting with `git push origin --delete feature`. A branch with old commits may still support a release.
+
+**90. What are Git submodules and why are they used?**
+
+Submodules embed a reference to a specific commit in another repository. Use `git submodule add URL libs/shared`, commit the gitlink and .gitmodules, and clone with `git clone --recurse-submodules URL`. Existing clones can run `git submodule update --init --recursive`. Pinning helps reproducibility but requires explicit dependency updates and CI credentials for private submodules.
+
+**91. Compare git pull and git clone.**
+
+`git clone URL` creates a new local repository, downloads history and configures origin. `git pull` updates an existing repository by fetching and integrating the selected upstream into the current branch. Prefer `git pull --ff-only` when unexpected merge commits are undesirable. Check `git status` before pulling to avoid conflicts with local work.
+
+**92. What is git merge?**
+
+`git merge` integrates another branch into the current branch. It may fast-forward or create a merge commit. Example: `git switch main; git merge feature`. Resolve conflicts, stage resolutions and commit; use `git merge --abort` to abandon an in-progress merge. In protected repositories use a reviewed PR rather than directly modifying main.
+
+**93. Compare Python sets and lists.**
+
+Lists preserve order, permit duplicates and support indexing; sets contain unique hashable elements and have no guaranteed iteration order. Example: `list([1,1,2])` gives `[1,1,2]`, while `set([1,1,2])` contains 1 and 2. Sets offer average constant-time membership and support union/intersection; lists are suitable for ordered deployment steps.
+
+**94. What are the results of Python 5/2 and 5//2?**
+
+In Python 3, `5/2` returns floating-point `2.5`; `5//2` returns integer `2` because floor division rounds toward negative infinity. For example, `-5//2` is `-3`, not `-2`. Use floor division for integer bucket calculations, not for precision-sensitive financial arithmetic.
+
+**95. What is a leap second in Linux and how can it affect systems?**
+
+A leap second is an adjustment to UTC to account for Earth's irregular rotation. Linux time behavior depends on kernel, NTP configuration and provider policies; a repeated second or clock smear can affect timestamps, ordering and timeout logic. Use monotonic clocks for durations, synchronize hosts consistently and inspect `chronyc tracking`. Avoid mixing smear and non-smear sources.
+
+**96. Explain the Linux boot sequence and what restarts during a reboot.**
+
+Firmware (BIOS/UEFI) initializes hardware and loads a bootloader such as GRUB; the bootloader loads kernel and initramfs; the kernel initializes drivers, mounts the root filesystem and starts PID 1 (typically systemd). systemd starts services according to dependencies and targets. Reboot terminates processes and restarts kernel and userspace; persistent disks remain. Inspect `journalctl -b -1` and `systemd-analyze critical-chain`.
+
+**97. Explain Linux machine or process states (source wording is ambiguous).**
+
+Interpret machine states as systemd targets (multi-user, graphical, rescue, emergency), inspected using `systemctl get-default` and `systemctl list-units --type=target`. Process states include R running/runnable, S interruptible sleep, D uninterruptible sleep, T stopped and Z zombie. Inspect `ps -eo pid,ppid,stat,comm`; persistent D may indicate I/O issues, while zombies require the parent to reap children.
+
+**98. What is cron and how is it used to schedule jobs? Write a cron expression for a scheduled job.**
+
+Cron schedules recurring commands using minute, hour, day-of-month, month and day-of-week fields. `0 2 * * * /usr/local/bin/backup.sh >> /var/log/backup.log 2>&1` runs daily at 02:00 in the configured timezone. Edit with `crontab -e`, inspect with `crontab -l`. Use absolute paths, suitable permissions and locking to prevent overlap; check cron service logs.
+
+**99. What is stored in /var and /opt in Linux?**
+
+`/var` holds variable data such as logs, caches, spools and application state (e.g. /var/log and /var/lib). `/opt` commonly holds optional third-party application packages. Use `du -xh /var | sort -h | tail` to investigate growth, and configure log rotation rather than deleting active logs. Keep persistent application data backed up.
+
+**100. Explain metrics, logs and traces and the tools used for each.**
+
+Metrics are numerical time series (Prometheus, CloudWatch), logs are event records (Loki, Elasticsearch), and traces track requests across services (Jaeger, Tempo). OpenTelemetry can instrument and export all three. Example: alert on HTTP error rate, inspect logs for a trace ID, then follow the trace to identify a slow database span. Control cardinality and avoid recording secrets.
+
+**101. What is email signing and how is it used?**
+
+Email signing can mean DKIM domain authentication or end-user cryptographic signing via S/MIME or OpenPGP. DKIM signs selected headers and body using a private key; recipients verify against a DNS public key at selector._domainkey. S/MIME signs messages using certificates. DKIM is not encryption; combine it with SPF and DMARC for domain authentication and monitor alignment.
+
+**102. What is hash-based deployment? (Source does not specify the mechanism.)**
+
+Hash-based deployment commonly means identifying an immutable artifact by a content digest or commit SHA. Build and scan once, publish an image, then deploy `image: registry.example/app@sha256:<digest>` across environments. Verify the digest and provenance, and roll back to the prior digest. Hashes detect content changes but alone do not prove trusted authorship; use signatures. The term may also refer to hash-based traffic routing, a different mechanism.
+
+**103. Compare hard and symbolic links in Linux; give the command to create a symbolic link.**
+
+A hard link is another directory entry for the same inode and normally cannot cross filesystems or link directories. A symbolic link stores a target path and may cross filesystems or become dangling. Create with `ln -s /opt/app/current /usr/local/bin/app` (choose a suitable target). Inspect `ls -li` and `readlink -f`. Removing one hard link does not remove data while other links exist.
+
+**104. What is iptables in Linux?**
+
+iptables configures Linux Netfilter packet filtering and NAT rules. Inspect with `sudo iptables -S` and `sudo iptables -t nat -S`. Chains include INPUT, OUTPUT and FORWARD; rules match protocol, addresses and ports. Modern systems may use nftables or iptables-nft. Avoid flushing rules on remote servers; preserve SSH access and use the distribution's persistent firewall management.
+
+**105. Explain how Linux servers connect to each other.**
+
+Servers communicate through network interfaces, IP routing, DNS and transport protocols such as TCP or UDP. For SSH, a client resolves the hostname, routes to port 22, establishes TCP and authenticates using a key. Diagnose with `ip addr`, `ip route`, `getent hosts HOST`, `nc -vz HOST 22` and `ssh -v user@HOST`. Check host firewalls, cloud security groups and return routes.
+
+**106. What are Linux ulimits, and how do you fix a too many open files error?**
+
+ulimit exposes per-process resource limits such as open file descriptors. Inspect `ulimit -Sn`, `ulimit -Hn`, `/proc/PID/limits` and `ls /proc/PID/fd | wc -l`. Investigate descriptor leaks first. For a systemd service configure `LimitNOFILE=65536` in a drop-in, run `systemctl daemon-reload` and restart during an approved window. Shell limits do not automatically change running services; verify after restart.
+
+> Coverage: 106 of 643 question groups. Remaining questions pending.
