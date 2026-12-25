@@ -522,4 +522,60 @@ Elasticsearch indices are logical collections of JSON documents distributed acro
 
 ELK comprises Elasticsearch (storage/search), Logstash (processing) and Kibana (visualization); EFK commonly substitutes Fluentd for Logstash. Fluent Bit or Elastic Agent can collect container logs and enrich them with Kubernetes metadata. Configure parsing, filtering and redaction before shipping over TLS to Elasticsearch data streams or indices. Use mappings and lifecycle retention, then create Kibana data views. Verify agent logs, ingestion errors and sample documents; monitor backpressure and avoid indexing secrets.
 
-> Coverage: 130 of 643 question groups. Remaining questions pending.
+**131. What are your strongest DevOps/SRE skills and which technologies do you want to focus on next?**
+
+Choose skills you can demonstrate rather than claiming unverified experience. An example interview response is: My strongest areas are AWS infrastructure, Terraform, CI/CD and Kubernetes troubleshooting. I can explain how I provision infrastructure, build pipelines and investigate failed deployments using events and logs. I want to deepen SRE practices, particularly SLOs, error budgets, distributed tracing and incident response. Support each claim with a real project or lab and distinguish production experience from practice.
+
+**132. What is Nagios and how do you integrate Jenkins with it?**
+
+Nagios monitors hosts and services using checks, thresholds and notifications. Jenkins can publish build health through a passive check submitted to Nagios via an authenticated integration, or Nagios can actively query a restricted Jenkins API endpoint. Map success to OK, unstable to WARNING and failure to CRITICAL as appropriate; configure freshness checks to detect missing reports. Keep credentials in Jenkins Credentials, use TLS and avoid exposing the controller. Test a failed build and confirm alert delivery and recovery.
+
+**133. What is DNS?**
+
+DNS is a distributed hierarchical naming system that maps names to records such as IP addresses and mail exchangers. Recursive resolvers cache answers; authoritative servers publish zone data. Run `dig example.com A` or `dig example.com NS` to inspect responses. DNS is not limited to address lookup and typically uses UDP or TCP port 53; encrypted resolver transports also exist.
+
+**134. Compare TCP and UDP.**
+
+TCP provides a connection-oriented reliable ordered byte stream with retransmission, flow and congestion control. UDP sends independent datagrams without built-in delivery or ordering guarantees. HTTPS over HTTP/1.1 or HTTP/2 generally uses TCP; DNS often uses UDP and HTTP/3 uses QUIC over UDP. Inspect sockets with `ss -tuna`; choose based on application semantics rather than assuming UDP is always faster.
+
+**135. Explain HTTP request headers and HTTP methods.**
+
+HTTP methods express request semantics: GET retrieves, HEAD retrieves headers, POST submits, PUT replaces, PATCH partially updates, DELETE removes, OPTIONS queries capabilities. GET and HEAD are safe; PUT and DELETE are idempotent by semantics. Headers carry metadata: Host selects authority, Authorization carries credentials, Accept negotiates response format, Content-Type describes body format and Cache-Control controls caching. Inspect with `curl -v -H 'Accept: application/json' https://example.com/`; avoid logging authorization tokens.
+
+**136. Explain the SSL/TLS handshake.**
+
+In a typical TLS 1.3 handshake the client sends ClientHello with supported parameters and key share; the server selects parameters and sends its key share. Both derive handshake keys. The server sends encrypted certificate and proof of possession, and Finished authenticates the transcript. The client validates hostname, trust chain and validity, then sends Finished; application traffic uses derived symmetric keys. Resumption and mutual TLS vary the flow. Inspect using `openssl s_client -connect example.com:443 -servername example.com -verify_hostname example.com -verify_return_error`.
+
+**137. Explain DNS resolution step by step on a new system without cached records.**
+
+The application asks the OS resolver, which checks local configuration such as hosts files and caches. A recursive resolver receives the query; on a cache miss it follows referrals from root to TLD to authoritative servers, follows aliases as needed and returns the answer with TTL. Negative answers may also be cached. `dig +trace example.com` illustrates iterative delegation, while `dig example.com` queries the configured recursive resolver. A fresh client does not imply the recursive resolver is uncached.
+
+**138. Explain DNS A, AAAA, MX and CNAME records (source says AAA).**
+
+A maps a name to IPv4; AAAA maps to IPv6 (AAA is not the standard record type). MX specifies mail exchangers and preference; CNAME aliases a name to another DNS name. A CNAME generally cannot coexist with other ordinary records at its owner, making it unsuitable for a conventional zone apex. Verify using `dig example.com A`, `dig example.com AAAA`, and `dig example.com MX`.
+
+**139. What is an API? Explain HTTP 501 and 504 errors. How do you debug client-reported HTTP 504 Gateway Timeout errors?**
+
+An API defines how software components communicate. HTTP 501 means the server does not support functionality needed to fulfill the request; 504 means a gateway did not receive a timely upstream response. For 504 identify the gateway using response headers and request IDs, compare gateway and upstream logs, inspect latency, connection pools, DNS, network and backend saturation. In Kubernetes check `kubectl get endpointslices` and pod readiness; on AWS inspect ALB target health and access logs. Reproduce with `curl -v --max-time 30 URL`. Fix the slow dependency rather than blindly increasing timeouts.
+
+**140. Explain DNS TTL, how it works and when to use it.**
+
+TTL is the number of seconds a DNS record may be cached by resolvers. Lower TTL before a planned migration and wait for the previous TTL to expire; change the record, validate and restore normal TTL after stabilization. Higher TTL reduces query load but delays changes. `dig example.com A` displays remaining TTL. Resolver behavior, negative caching and application caches mean changes are not guaranteed to propagate simultaneously.
+
+**141. Compare HTTP and HTTPS.**
+
+HTTP defines request/response semantics; HTTPS carries HTTP over authenticated encrypted TLS transport. HTTPS protects confidentiality and integrity in transit and authenticates the server when certificate validation succeeds. Default ports are 80 and 443 respectively. Configure valid certificates, renewal, HTTP-to-HTTPS redirects and appropriate HSTS after testing. Use `curl -I https://example.com` and never treat disabling certificate validation as a production fix.
+
+**142. What is a custom DNS resolver and how do you configure it?**
+
+A custom resolver is a DNS service configured for organization-specific resolution, caching, forwarding or private zones. On Ubuntu with systemd-resolved configure DNS via Netplan or the appropriate network manager; inspect `resolvectl status` and test `resolvectl query internal.example`. In AWS Route 53 Resolver endpoints and forwarding rules can connect VPC and on-premises DNS. Restrict recursion to trusted clients, allow TCP and UDP 53 as needed, and deploy redundant resolvers. Avoid manually editing a managed resolv.conf symlink.
+
+**143. Compare site-to-site VPN and ExpressRoute, including security, cost and banking-sector budget constraints.**
+
+Site-to-site VPN uses IPsec tunnels over public or private connectivity; Azure ExpressRoute provides private connectivity via a provider with predictable capacity and generally more consistent latency. ExpressRoute is not inherently end-to-end encrypted; evaluate encryption requirements separately. Compare provider circuit fees, gateway charges, redundancy, throughput, SLA and compliance. A budget-constrained bank may use redundant VPNs for lower-volume workloads if risk and regulatory requirements permit, or ExpressRoute for critical predictable traffic with VPN backup. Validate failover, routing and security controls before selection.
+
+**144. What is an OpenShift pull secret?**
+
+An OpenShift pull secret contains registry authentication data used to pull container images, including credentials required for entitled platform images. The cluster-wide secret is commonly `pull-secret` in `openshift-config`; workloads can also use namespace-scoped imagePullSecrets linked to service accounts. Inspect metadata with `oc get secret pull-secret -n openshift-config` without exposing contents. For an application registry create a scoped docker-registry secret and link it using `oc secrets link SERVICEACCOUNT SECRET --for=pull -n PROJECT`. Rotate credentials securely and verify pod events for ImagePullBackOff.
+
+> Coverage: 144 of 643 question groups. Remaining questions pending.
