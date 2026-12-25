@@ -426,4 +426,100 @@ Servers communicate through network interfaces, IP routing, DNS and transport pr
 
 ulimit exposes per-process resource limits such as open file descriptors. Inspect `ulimit -Sn`, `ulimit -Hn`, `/proc/PID/limits` and `ls /proc/PID/fd | wc -l`. Investigate descriptor leaks first. For a systemd service configure `LimitNOFILE=65536` in a drop-in, run `systemctl daemon-reload` and restart during an approved window. Shell limits do not automatically change running services; verify after restart.
 
-> Coverage: 106 of 643 question groups. Remaining questions pending.
+**107. What is the purpose of /proc in Linux?**
+
+`/proc` is a virtual filesystem exposing kernel and process information, not ordinary disk files. `cat /proc/meminfo`, `cat /proc/cpuinfo`, and `cat /proc/PID/status` help diagnose resource usage; `/proc/PID/fd` lists open descriptors. `/proc/sys` exposes tunables, some writable by privileged users. Prefer `sysctl` for controlled changes and avoid exposing process environment secrets.
+
+**108. What is sed used for, and how do you remove the first and last lines of a file with it?**
+
+`sed` is a stream editor for substitutions, filtering and transformations. `sed '1d;$d' input.txt` prints all except the first and last lines; redirect to a separate file to preserve the original. `sed 's/old/new/g' input.txt` replaces matches. Test before using GNU sed `-i.bak` for in-place editing.
+
+**109. What is NFS and how is it used?**
+
+NFS provides shared network filesystem access. On Ubuntu install `nfs-common`, then mount an authorized export using `sudo mount -t nfs -o vers=4 server:/export /mnt/shared`. Configure persistent mounts with appropriate network dependencies in fstab. In Kubernetes use a supported NFS CSI driver for shared RWX storage. Check permissions, UID/GID mapping, firewall, latency and server availability; restrict exports and avoid unsafe root privileges.
+
+**110. Explain why Istio is used with ingress and how Istio traffic mirroring works.**
+
+Istio ingress gateways provide mesh-aware entry routing, TLS and traffic policy; Kubernetes Ingress alone does not provide all mesh features. An Istio VirtualService can route normal traffic to v1 and mirror a percentage to v2 using mirror and mirrorPercentage. Mirrored responses are discarded, but requests can still cause side effects, so use isolated test dependencies and sanitize sensitive data. Inspect `istioctl proxy-config routes POD -n NS` and destination telemetry.
+
+**111. Compare Python lists and tuples.**
+
+Lists are mutable sequences (`[1,2]`); tuples are immutable sequences (`(1,2)`). Both support indexing and iteration. A tuple is hashable only if all elements are hashable, so it can serve as a dictionary key in that case. Use lists for changing collections and tuples for fixed records or coordinates. A tuple can contain mutable objects.
+
+**112. Explain inheritance in Python.**
+
+Inheritance lets a subclass reuse or override base-class behavior. Example: `class Worker(BaseWorker):` followed by a method overriding `run`; use `super().__init__()` to initialize the parent. Python supports multiple inheritance with method resolution order (`Worker.mro()`). Prefer composition when the relationship is not genuinely an is-a relationship.
+
+**113. What are Python decorators?**
+
+Decorators wrap or transform functions/classes at definition time. For example `@retry` above a function is equivalent to assigning `func = retry(func)`. A wrapper accepts `*args, **kwargs`, invokes the original function and returns its result; use `functools.wraps` to preserve metadata. In automation, decorators can implement timing, logging or bounded retries with backoff; avoid retrying non-idempotent actions blindly.
+
+**114. What are webhooks and where have you used them?**
+
+A webhook is an event-triggered HTTP callback. Example project: configure a GitHub push webhook to a Jenkins endpoint, validate its HMAC signature, and trigger the appropriate pipeline. Return promptly, queue processing, deduplicate delivery IDs and handle retries. Inspect GitHub delivery history and Jenkins logs for failures. This is an illustrative workflow, not a claim of personal experience.
+
+**115. What is a zombie process in Linux?**
+
+A zombie is a terminated child whose parent has not collected its exit status with wait. It consumes a process table entry, not normal running CPU or memory. Identify with `ps -eo pid,ppid,stat,cmd` and look for Z state. Fix the parent reaping logic or restart the parent safely; killing the zombie itself cannot reap it. Containers should use a PID 1 that handles child reaping.
+
+**116. Compare single ampersand and double ampersand in shell scripting.**
+
+`cmd &` starts a command asynchronously in the shell; `$!` gives its PID and `wait` collects its status. `cmd1 && cmd2` executes cmd2 only if cmd1 succeeds. Example `terraform validate && terraform plan` prevents planning after validation failure. Background execution is not automatically persistent after logout; use a service manager for durable workloads.
+
+**117. What is search in Python? Clarify whether re.search is intended.**
+
+If regular expressions are intended, `re.search(pattern, text)` returns the first match anywhere in the string or None. Example `re.search(r'ERROR', line)` detects an error marker. `re.match` starts at the beginning and `re.fullmatch` requires the entire string. For literal substring tests use `'ERROR' in line`; for positions use `line.find('ERROR')`.
+
+**118. Compare shallow copy and deep copy in Python.**
+
+`copy.copy(obj)` creates a new outer object but shares nested references; `copy.deepcopy(obj)` recursively copies nested objects where supported. Example `a=[[1]]; b=copy.copy(a); b[0].append(2)` also changes a. Deep copy avoids that shared nested list but costs more memory and may be inappropriate for sockets or external resources.
+
+**119. Compare find and sed in Linux.**
+
+`find` traverses directory trees and selects files by criteria; `sed` transforms text streams. Example `find /var/log -type f -name '*.log'` locates logs, while `sed -n '1,10p' file.log` prints ten lines. Combine with `find ... -exec sed ... {} +` when appropriate; preview selections before destructive operations.
+
+**120. What is monkey patching in Python?**
+
+Monkey patching changes an attribute or behavior at runtime, e.g. assigning `module.func = replacement`. It is useful for scoped tests or compatibility work but can introduce global side effects and fragile dependencies. Prefer `unittest.mock.patch('module.func')` as a context manager, which restores the original automatically; patch where the symbol is looked up.
+
+**121. What are Python libraries?**
+
+Python libraries provide reusable modules and packages. Standard library examples include pathlib, json, subprocess and logging; third-party examples include requests, boto3 and PyYAML. Use `python -m venv .venv`, activate it and install pinned dependencies with `python -m pip install -r requirements.txt`. Scan dependencies and avoid installing untrusted packages.
+
+**122. Explain the Linux filesystem hierarchy.**
+
+The filesystem hierarchy organizes `/etc` configuration, `/var` variable data/logs, `/home` user files, `/usr` installed programs, `/tmp` temporary data, `/dev` devices, `/proc` process/kernel views, `/sys` kernel/device interfaces and `/run` runtime state. `/boot` holds boot files; `/opt` optional software. Use `df -h`, `lsblk`, and `du -sh` to diagnose storage, accounting for separate mounts.
+
+**123. Compare SRE and DevOps.**
+
+DevOps emphasizes collaboration, automation and rapid reliable delivery across development and operations. SRE applies software engineering to reliability using SLOs, error budgets, toil reduction and incident response. They overlap in CI/CD, IaC and observability. Example: DevOps automates deployment while SRE defines availability targets and uses error-budget burn to guide release risk.
+
+**124. Define SLA, SLO and SLI and explain their importance.**
+
+SLI is a measured indicator, e.g. successful requests divided by valid requests. SLO is its target, e.g. 99.9% over 30 days. SLA is a contractual commitment that may specify remedies. Define eligible requests, exclusions and measurement windows explicitly. Use SLOs to prioritize reliability work and avoid alerting on every transient infrastructure symptom.
+
+**125. Compare monitoring and observability.**
+
+Monitoring tracks known signals and alerts on defined conditions. Observability enables investigation of internal system behavior from telemetry, including unfamiliar failure modes. Metrics reveal trends, logs provide event details, and traces connect distributed requests. Example: a latency alert triggers investigation of trace spans and correlated logs to isolate a slow database call.
+
+**126. What is an error budget and how do you use SLO-based learning and alerting?**
+
+An error budget is the permitted bad-event fraction, e.g. 0.1% for a 99.9% SLO. For one million eligible requests this permits 1,000 bad requests. Burn rate is observed bad-event fraction divided by allowed fraction. Use multi-window burn alerts to detect rapid and sustained consumption; review incidents and adjust release risk based on an agreed policy rather than treating the budget as permission to cause outages.
+
+**127. Explain Prometheus, Grafana and Loki and their respective roles.**
+
+Prometheus scrapes and stores time-series metrics and evaluates PromQL and alert rules; Grafana visualizes data from multiple sources and can alert; Loki aggregates logs indexed primarily by labels and queried with LogQL. Deploy collectors and dashboards, configure retention and access, and avoid high-cardinality labels. Example PromQL `rate(http_requests_total[5m])` shows request rate; correlate with Loki logs.
+
+**128. What is Kibana and how do you set it up?**
+
+Kibana is the web interface for Elasticsearch search, dashboards and analysis. Deploy compatible Elasticsearch and Kibana versions, configure TLS, authentication and Kibana connectivity, then ingest logs using Elastic Agent or another supported shipper. Create a data view matching the index or data stream and select its timestamp field. Verify ingestion in Discover and restrict access with roles.
+
+**129. What are Elasticsearch indices in Kibana?**
+
+Elasticsearch indices are logical collections of JSON documents distributed across shards. Kibana data views select indices, aliases or data streams for search and visualization. Define mappings for timestamps, keywords and numeric fields; use lifecycle policies for rollover and retention. Inspect `_cat/indices?v` in Dev Tools with appropriate permissions. Avoid excessive small shards and uncontrolled dynamic mappings.
+
+**130. Explain EFK/ELK components, log filtering and Elasticsearch indexing. Describe ELK setup and collection agents.**
+
+ELK comprises Elasticsearch (storage/search), Logstash (processing) and Kibana (visualization); EFK commonly substitutes Fluentd for Logstash. Fluent Bit or Elastic Agent can collect container logs and enrich them with Kubernetes metadata. Configure parsing, filtering and redaction before shipping over TLS to Elasticsearch data streams or indices. Use mappings and lifecycle retention, then create Kibana data views. Verify agent logs, ingestion errors and sample documents; monitor backpressure and avoid indexing secrets.
+
+> Coverage: 130 of 643 question groups. Remaining questions pending.
