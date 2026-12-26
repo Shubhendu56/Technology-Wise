@@ -578,4 +578,118 @@ Site-to-site VPN uses IPsec tunnels over public or private connectivity; Azure E
 
 An OpenShift pull secret contains registry authentication data used to pull container images, including credentials required for entitled platform images. The cluster-wide secret is commonly `pull-secret` in `openshift-config`; workloads can also use namespace-scoped imagePullSecrets linked to service accounts. Inspect metadata with `oc get secret pull-secret -n openshift-config` without exposing contents. For an application registry create a scoped docker-registry secret and link it using `oc secrets link SERVICEACCOUNT SECRET --for=pull -n PROJECT`. Rotate credentials securely and verify pod events for ImagePullBackOff.
 
-> Coverage: 144 of 643 question groups. Remaining questions pending.
+undefined
+
+**1. Which AWS or open-source services other than SageMaker can train ML models?**
+
+Train on EC2 GPU instances with PyTorch or TensorFlow, orchestrate distributed jobs with AWS Batch, EKS/Kubeflow or Ray, and use S3 for datasets and checkpoints. AWS EMR with Spark MLlib suits distributed classical ML. Choose based on GPU utilization, orchestration overhead and reproducibility; track experiments with MLflow and pin container dependencies.
+
+**2. How do you monitor ML models in production?**
+
+Monitor infrastructure latency, errors, throughput and GPU utilization alongside model-specific input drift, prediction distributions, data quality and accuracy when labels arrive. Use Prometheus/Grafana and MLflow or Evidently; compare against a baseline and alert on sustained deviations. Investigate drift before retraining, validate candidate models on held-out data and deploy with canary rollback.
+
+**3. How can AI improve developer productivity?**
+
+AI can draft tests, explain unfamiliar code, suggest refactoring and summarize incident logs. Integrate suggestions into normal pull-request review, run unit tests and security scans, and avoid sending secrets or proprietary data to unapproved services. Measure lead time, defect rate and review effort rather than generated lines.
+
+**4. How do you structure Ansible roles for a three-tier application?**
+
+Separate roles into web, application and database, each with tasks, defaults, handlers and templates. Inventory groups map hosts to tiers; a site playbook applies roles in dependency order. Keep environment overrides in group_vars, credentials in Vault, and use handlers for service restarts. Validate with `ansible-playbook site.yml --syntax-check` and staging runs.
+
+**5. How do you deploy an application to 100 servers using Ansible?**
+
+Use inventory groups, SSH keys, idempotent roles and a rolling strategy such as `serial: 10`. Tune forks (`ansible-playbook -i inventory deploy.yml -f 20`), use health checks and `any_errors_fatal: true` when appropriate. Drain each batch from load balancers, deploy versioned artifacts, verify readiness and restore traffic. Keep rollback artifacts and avoid updating all servers simultaneously.
+
+**6. Write an Ansible playbook to install Docker on nodes.**
+
+Example for Ubuntu hosts using distribution packages:
+
+```yaml
+- hosts: docker_nodes
+  become: true
+  tasks:
+    - ansible.builtin.apt:
+        name: docker.io
+        state: present
+        update_cache: true
+    - ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+```
+
+Run `ansible-playbook -i inventory docker.yml`; verify with `ansible docker_nodes -b -m command -a 'docker version'`. For Docker CE use the approved upstream repository and pinned versions instead.
+
+**7. Describe your Ansible experience and use cases.**
+
+An interview example, to adapt only to actual experience: use Ansible for repeatable OS configuration, package installation, service management and application deployment. Organize inventory by environment and roles by responsibility; use templates for configuration, handlers for restarts and Vault for secrets. Validate idempotency by rerunning and checking changed counts.
+
+**8. Which Ansible module ensures a package such as nginx is installed on a new server?**
+
+Use `ansible.builtin.package` with `name: nginx` and `state: present` for a portable package operation. Use apt or dnf for distribution-specific options. A separate service task enables and starts nginx. Verify with `ansible web -b -m package -a 'name=nginx state=present'`.
+
+**9. How do you install Ansible on Ubuntu and Red Hat and start services?**
+
+On Ubuntu use `sudo apt update && sudo apt install ansible`; on supported Red Hat systems use approved repositories and `sudo dnf install ansible-core`, or an isolated pipx environment if needed. Verify `ansible --version` and `ansible all -i inventory -m ping`. Ansible itself is agentless and needs no daemon; start managed services using `ansible web -b -m service -a 'name=httpd state=started enabled=true'`.
+
+**10. What are Ansible roles, and how do they differ from templates? What are templates used for? Explain Jinja2 templates.**
+
+A role is a reusable directory structure bundling tasks, defaults, handlers, files and templates. A template is a Jinja2-rendered file, e.g. nginx.conf.j2 containing `server_name {{ domain }};`. Use `ansible.builtin.template` with src and dest, notify a handler when content changes, and validate configuration before restart. Variables and loops allow environment-specific configuration.
+
+**11. How do you initialize a role and publish it to Ansible Galaxy?**
+
+Run `ansible-galaxy role init my_role`, populate tasks/defaults/README/meta, test with Molecule or a staging inventory, and push to a versioned Git repository. For a standalone role use the Galaxy role import workflow with the repository owner/name and authenticated token; for collections use `ansible-galaxy collection build` then `ansible-galaxy collection publish artifact.tar.gz`. Never commit tokens.
+
+**12. How do you encrypt a playbook with Ansible Vault and execute an encrypted file? How do you store credentials securely, including alternative approaches?**
+
+Use `ansible-vault encrypt secrets.yml` and execute `ansible-playbook site.yml --ask-vault-pass` or `--vault-id prod@prompt`. Prefer encrypting variable files instead of whole playbooks for reviewability. Use separate vault IDs per environment, restrict password-file permissions, and use `no_log: true` on sensitive tasks. Alternatives include external secret managers with short-lived workload credentials.
+
+**13. How do you use environment variables for passwords in Ansible?**
+
+Read a controller environment variable using `lookup('ansible.builtin.env', 'DB_PASSWORD')` and pass it to a module parameter with `no_log: true`. Inject it from a CI secret store, validate it is nonempty, and avoid printing it or passing it on a shell command line. Environment variables are not encrypted storage; limit process access and lifetime.
+
+**14. How do you create a MySQL dump using an Ansible playbook with encrypted data or credentials?**
+
+Use `community.mysql.mysql_db` with `state: dump`, `name: appdb`, `target: /secure/appdb.sql`, and login credentials from an encrypted vars file. Install required MySQL client/Python dependencies on the execution host. Use `no_log: true`, restrictive file permissions, encrypted backup storage and a restore test. Vault protects credentials at rest, not the generated dump; encrypt the dump separately.
+
+**15. How do you shut down servers using an Ansible ad-hoc command?**
+
+After approval and workload drain, use `ansible maintenance -i inventory -b -m community.general.shutdown` with a narrowly scoped group and installed collection. Check inventory using `--list-hosts` first. A command-module alternative is `shutdown -h +1` on Linux; schedule carefully because connectivity will disappear. Confirm redundancy and recovery access before shutdown.
+
+**16. How do you reduce execution time on RDBMS servers using Ansible?**
+
+Profile tasks with callback timing, reduce unnecessary fact gathering, enable SSH pipelining where supported, use package lists instead of loops, and tune forks conservatively. For databases use rolling batches, avoid simultaneous heavy maintenance and use native database tools for bulk operations. Measure replication lag, locks and I/O before increasing concurrency.
+
+**17. How do you debug playbook errors and increase Ansible debug verbosity? Variant: a playbook times out on one of twenty hosts; what do you check? How do you view logs during playbook execution?**
+
+Use `ansible-playbook site.yml -vvv` for SSH and task detail, `--syntax-check`, `--limit failinghost`, and `--step` when safe. Check connectivity, DNS, SSH authentication, sudo, Python interpreter, disk space and task-specific timeouts. Configure a protected log_path in ansible.cfg or use CI job logs; redact secrets. Compare failing host facts with healthy hosts before retrying idempotent tasks.
+
+**18. Write an Ansible playbook to install Apache on a VM.**
+
+Example for Ubuntu:
+
+```yaml
+- hosts: web
+  become: true
+  tasks:
+    - ansible.builtin.apt:
+        name: apache2
+        state: present
+        update_cache: true
+    - ansible.builtin.service:
+        name: apache2
+        state: started
+        enabled: true
+```
+
+On RHEL use package/service httpd. Run with `ansible-playbook -i inventory apache.yml` and verify HTTP with curl from an authorized network.
+
+**19. How do you store variables in Ansible across different environments?**
+
+Use separate inventories such as inventories/dev and inventories/prod, with group_vars/all.yml, group-specific vars and host_vars for exceptions. Put reusable defaults in roles/defaults/main.yml and secrets in encrypted files or a secret manager. Understand variable precedence; extra vars override most other sources. Inspect effective inventory using `ansible-inventory -i inventories/dev --graph` without exposing secrets.
+
+**20. How do you execute a single Ansible ad-hoc command without a playbook? Give syntax.**
+
+Syntax: `ansible HOST_PATTERN -i INVENTORY -m MODULE -a 'ARGUMENTS'`. For example `ansible web -i inventory -m ansible.builtin.ping` tests Ansible connectivity, and `ansible web -i inventory -b -m ansible.builtin.service -a 'name=nginx state=started'` starts a service. Prefer idempotent modules over shell commands and scope the host pattern carefully.
+
+> Coverage: 164 of 643 question groups. Remaining questions pending.
